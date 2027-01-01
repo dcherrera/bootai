@@ -618,6 +618,11 @@ void tcp4_close(tcp4_conn_t *conn) {
         conn->ns_conn = (void *)0;
         return;
     }
+    if (conn->ns_port) {
+        ns_tcp_unlisten(conn->ns_port);
+        conn->ns_port = 0;
+        return;
+    }
 
     if (!conn->tcp4 || !gBS) return;
 
@@ -645,19 +650,14 @@ void tcp4_close(tcp4_conn_t *conn) {
     conn->child_handle = 0;
 }
 
-/* ---- Static ns_tcp_conn storage for custom stack path ---- */
-
-static ns_tcp_conn ns_listener_conn;
-static ns_tcp_conn ns_client_conn;
-
 /* ---- TCP4 listen/accept (server side) ---- */
 
 EFI_STATUS tcp4_listen(uint16_t port, tcp4_conn_t *listener) {
     /* Custom stack path (Dell) */
     if (ns_is_ready()) {
         ba_memset(listener, 0, sizeof(*listener));
-        listener->ns_conn = &ns_listener_conn;
-        ns_tcp_listen(port, listener->ns_conn);
+        if (ns_tcp_listen(port, NS_TCP_BACKLOG) != 0) return EFI_DEVICE_ERROR;
+        listener->ns_port = port;
         return EFI_SUCCESS;
     }
     EFI_STATUS status;
@@ -716,11 +716,15 @@ EFI_STATUS tcp4_accept(tcp4_conn_t *listener, tcp4_conn_t *client) {
     EFI_STATUS status;
 
     /* Custom stack path (Dell) */
-    if (listener->ns_conn) {
+    if (listener->ns_port) {
         ba_memset(client, 0, sizeof(*client));
-        client->ns_conn = &ns_client_conn;
-        int ret = ns_tcp_accept(listener->ns_conn, client->ns_conn, 500);
-        return (ret == 0) ? EFI_SUCCESS : EFI_TIMEOUT;
+        for (int t = 0; t < 500; t++) {
+            ns_poll();
+            client->ns_conn = ns_tcp_accept(listener->ns_port);
+            if (client->ns_conn) return EFI_SUCCESS;
+            gBS->Stall(1000);
+        }
+        return EFI_TIMEOUT;
     }
 
     if (!listener->tcp4 || !gBS) return EFI_NOT_READY;

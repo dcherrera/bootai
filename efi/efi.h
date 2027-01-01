@@ -817,6 +817,7 @@ extern EFI_HANDLE gImageHandle;
 /* Console */
 void efi_print(const CHAR16 *str);
 void efi_print_ascii(const char *str);
+void efi_log_ascii(const char *str);   /* log buffer only, not the screen */
 void efi_print_line(const char *str);
 void efi_clear_screen(void);
 
@@ -856,6 +857,7 @@ typedef struct {
     EFI_TCP4_PROTOCOL *tcp4;       /* UEFI path (QEMU) */
     EFI_HANDLE child_handle;       /* UEFI path */
     ns_tcp_conn *ns_conn;          /* Custom path (Dell) — NULL on UEFI */
+    uint16_t ns_port;              /* Custom path listener: its port */
 } tcp4_conn_t;
 
 /* TCP4 server primitives */
@@ -867,6 +869,10 @@ void       tcp4_close(tcp4_conn_t *conn);
 
 /* HTTP server */
 void ba_http_serve(uint16_t port);
+/* Serve other connections from inside a long handler (between tokens) */
+void ba_http_pump(void);
+/* 1 if an /api/cmd body may run while a /v1 request is in progress */
+int  mgmt_cmd_ok_nested(const char *body, int body_len);
 
 /* Command execution (used by REPL and management API) */
 int ba_exec_cmd(const char *line);
