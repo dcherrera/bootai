@@ -1,7 +1,8 @@
 /*
  * ingot_decode.c — ba_ingot_decode: Ingot's stream decoder into one memory buffer. Tensors are
  * placed at their offset as soon as they are decoded (write_at) and read back from the buffer
- * when a later tensor needs them (read_back), so Ingot holds little beyond the buffer itself.
+ * when a later tensor needs them (lent in place: read_view), so Ingot holds little beyond the
+ * buffer itself.
  */
 
 #include <string.h>
@@ -35,6 +36,13 @@ static int read_back(void *ctx, uint64_t at, void *buf, size_t n) {
     return 0;
 }
 
+/* Output already written, lent in place: sources and bytes placed ahead are not copied back (the
+ * buffer is ours and nothing else writes it) */
+static const void *read_view(void *ctx, uint64_t at, size_t n) {
+    dec_ctx *d = ctx;
+    return in_range(d, at, n) ? d->out + at : 0;
+}
+
 /* With write_at set, the write callback only observes the output in order */
 static int observe(void *ctx, const void *buf, size_t n) {
     (void)ctx;
@@ -62,6 +70,8 @@ int ba_ingot_decode(ba_ingot_read_fn read, void *read_ctx, ba_ingot_progress_fn 
     opt.read_back_ctx = &d;
     opt.write_at = write_at;
     opt.write_at_ctx = &d;
+    opt.read_view = read_view;
+    opt.read_view_ctx = &d;
     ingot_stream_result r;
     memset(&r, 0, sizeof(r));
     rc = ingot_stream_decode(in, observe, &d, &opt, &r);

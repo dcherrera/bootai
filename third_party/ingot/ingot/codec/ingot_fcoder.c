@@ -17,8 +17,7 @@
 struct ingot_fc_tables {
     uint32_t contexts;
     ingot_rans_table *tables;
-    uint8_t **slots8;      /* per context: byte slot map (alphabet <= 256), or NULL */
-    uint16_t **slots16;    /* per context: slot map (larger alphabets), or NULL (search) */
+    ingot_rans_dec **dec;  /* per context: decode lookup, or NULL (empty, or search) */
 };
 
 int ingot_fc_model_add(ingot_fc_model *m, uint32_t count, uint32_t alphabet, uint32_t *first) {
@@ -41,9 +40,8 @@ static int tables_alloc(uint32_t contexts, ingot_fc_tables **out) {
         return -INGOT_ENOMEM;
     t->contexts = contexts;
     t->tables = calloc(contexts ? contexts : 1, sizeof(*t->tables));
-    t->slots8 = calloc(contexts ? contexts : 1, sizeof(*t->slots8));
-    t->slots16 = calloc(contexts ? contexts : 1, sizeof(*t->slots16));
-    if (!t->tables || !t->slots8 || !t->slots16) {
+    t->dec = calloc(contexts ? contexts : 1, sizeof(*t->dec));
+    if (!t->tables || !t->dec) {
         ingot_fc_tables_free(t);
         return -INGOT_ENOMEM;
     }
@@ -87,21 +85,13 @@ size_t ingot_fc_tables_write(const ingot_fc_tables *t, uint8_t *out) {
     return at;
 }
 
-/* Slot map of a non-empty table: bytes for alphabets up to 256 (half the cache footprint). */
-static int build_slots(const ingot_rans_table *t, uint8_t **slots8, uint16_t **slots16) {
-    uint16_t *wide = malloc(INGOT_RANS_TOTAL * sizeof(*wide));
-    if (!wide)
+/* Decode lookup of a non-empty table. */
+static int build_dec(const ingot_rans_table *t, ingot_rans_dec **dec) {
+    *dec = malloc(ingot_rans_dec_size(t->used));
+    if (!*dec)
         return -INGOT_ENOMEM;
-    ingot_rans_slots_build(t, wide);
-    if (t->alphabet > 256) {
-        *slots16 = wide;
-        return 0;
-    }
-    *slots8 = malloc(INGOT_RANS_TOTAL);
-    for (uint32_t i = 0; *slots8 && i < INGOT_RANS_TOTAL; i++)
-        (*slots8)[i] = (uint8_t)wide[i];
-    free(wide);
-    return *slots8 ? 0 : -INGOT_ENOMEM;
+    ingot_rans_dec_fill(t, *dec);
+    return 0;
 }
 
 int ingot_fc_tables_read(const ingot_fc_model *m, const uint8_t *src, uint64_t avail,
@@ -117,7 +107,7 @@ int ingot_fc_tables_read(const ingot_fc_model *m, const uint8_t *src, uint64_t a
         at += used;
         if (rc || !t->tables[cx].used || m->alphabet[cx] <= INGOT_FC_SEARCH_MAX)
             continue;
-        rc = build_slots(&t->tables[cx], &t->slots8[cx], &t->slots16[cx]);
+        rc = build_dec(&t->tables[cx], &t->dec[cx]);
     }
     if (rc) {
         ingot_fc_tables_free(t);
@@ -135,12 +125,9 @@ const ingot_rans_table *ingot_fc_tables_get(const ingot_fc_tables *t, uint32_t c
 void ingot_fc_tables_free(ingot_fc_tables *t) {
     if (!t)
         return;
-    for (uint32_t cx = 0; t->slots8 && t->slots16 && cx < t->contexts; cx++) {
-        free(t->slots8[cx]);
-        free(t->slots16[cx]);
-    }
-    free(t->slots8);
-    free(t->slots16);
+    for (uint32_t cx = 0; t->dec && cx < t->contexts; cx++)
+        free(t->dec[cx]);
+    free(t->dec);
     free(t->tables);
     free(t);
 }
@@ -212,8 +199,7 @@ void ingot_fc_begin_decode_row(ingot_fcoder *c, const ingot_fc_tables *t, const 
                                size_t count) {
     *c = (ingot_fcoder){.mode = INGOT_FC_DECODE,
                         .tables = t->tables,
-                        .slots8 = (const uint8_t *const *)t->slots8,
-                        .slots16 = (const uint16_t *const *)t->slots16,
+                        .dec = (const ingot_rans_dec *const *)t->dec,
                         .raw_inline = 1};
     if (count < 2) {
         c->err = -INGOT_ECORRUPT;
@@ -286,8 +272,7 @@ int ingot_fc_finish_encode(ingot_fcoder *c, ingot_block_buf *out) {
 void ingot_fc_begin_decode(ingot_fcoder *c, const ingot_fc_tables *t, const ingot_block_view *v) {
     *c = (ingot_fcoder){.mode = INGOT_FC_DECODE,
                         .tables = t->tables,
-                        .slots8 = (const uint8_t *const *)t->slots8,
-                        .slots16 = (const uint16_t *const *)t->slots16,
+                        .dec = (const ingot_rans_dec *const *)t->dec,
                         .words = v->words,
                         .word_count = v->word_count,
                         .raw_in = {v->raw, v->raw_bytes, 0},

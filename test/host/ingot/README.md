@@ -13,3 +13,8 @@ A real model: `test_ingot --model DIR SHA256`, with `DIR/model.safetensors.ingot
 `ref.btw` (foundry `model_convert`'s f16 `.btw` of the same model) and `model.safetensors.size`.
 It checks the rebuilt file's SHA-256 and that every weight equals `ref.btw`'s after
 `model_convert`'s own bf16 -> f16 step (f32 parts bit for bit), and prints the decode rate.
+
+Speed as BootAI builds it (x86 Linux only): `make bench-ingot` builds `build/bench/bench_decode`,
+the decoder and `model/ingot_decode.c` compiled with BootAI's code flags (`-ffreestanding`,
+SSE4.2, no AVX) and linked with BootAI's `efi/ba_mem.c`. Run
+`bench_decode FILE.ingot SIZE SHA256 [REPS]` (the original file's size and SHA-256).

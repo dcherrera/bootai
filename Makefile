@@ -23,7 +23,7 @@ endif
 EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c
 
 # Phase 3: UEFI libc shim (malloc/printf via UEFI Boot Services)
-LIBC_SRC  = efi/uefi_libc.c
+LIBC_SRC  = efi/uefi_libc.c efi/ba_mem.c
 
 # Ingot's stream decoder (third_party/ingot, vendored; see third_party/ingot/VENDORED.md):
 # .ingot models decoded at load. Its libc comes from efi/ingot_compat + efi/ingot_libc.c.
@@ -308,6 +308,18 @@ test-ingot: build/test/test_ingot test/host/ingot/gen_tiny.c
 	cc -std=c11 -Wall -Wextra -Werror -O1 -o build/test/gen_tiny test/host/ingot/gen_tiny.c
 	./build/test/gen_tiny build/test/tiny
 	./build/test/test_ingot test/host/ingot/tiny.safetensors.ingot build/test/tiny
+
+# ba_ingot_decode speed with BootAI's code flags (x86 Linux): see test/host/ingot/README.md
+BENCH_CODE_FLAGS = -O3 -ftree-vectorize -msse4.2 -ffreestanding -fno-builtin -fno-stack-protector \
+                   -std=c11 -D_DEFAULT_SOURCE -I . -I third_party/ingot
+BENCH_INGOT_SRC = $(filter $(INGOT_DIR)/%,$(INGOT_SRC)) model/ingot_decode.c
+build/bench/bench_decode: test/host/ingot/bench_decode.c $(BENCH_INGOT_SRC) efi/ba_mem.c
+	rm -rf $@.obj && mkdir -p $@.obj
+	for f in $(BENCH_INGOT_SRC); do cc $(BENCH_CODE_FLAGS) -c $$f -o $@.obj/$$(echo $$f | tr / _).o || exit 1; done
+	cc $(BENCH_CODE_FLAGS) -c efi/ba_mem.c -o $@.obj/ba_mem.o
+	cc -O2 -std=c11 -D_DEFAULT_SOURCE -I . -o $@ test/host/ingot/bench_decode.c $@.obj/*.o -lm -lpthread
+.PHONY: bench-ingot
+bench-ingot: build/bench/bench_decode
 
 # ns_* over a firmware SNP (efi/ns_snp.c) against a fake SNP (test/host/ns_snp/)
 test-ns-snp: efi/ns_snp.c test/host/ns_snp/test_ns_snp.c efi/ns_net.h efi/efi.h

@@ -1,8 +1,10 @@
 # Vendored: Ingot stream decoder
 
-Source: https://github.com/dcherrera/Ingot, commit b17c218d627417282a35a20c41d15142eb7f845f
-(ingot/core, ingot/codec, ingot/container). Copied unmodified: only the files the stream decoder
-(`ingot_stream_decode`) links, plus their headers. No encoder, CLI, CUDA or IngotTS code.
+Source: https://github.com/dcherrera/Ingot, commit b17c218d627417282a35a20c41d15142eb7f845f plus
+the decode-speed branches ingot-read-view (237cdc3, 7aa70f8) and ingot-match-k1 (1cffa24)
+(ingot/core, ingot/codec, ingot/container); re-copy from main once those are merged. Copied
+unmodified: only the files the stream decoder (`ingot_stream_decode`) links, plus their headers.
+No encoder, CLI, CUDA or IngotTS code.
 
 Licence: AGPL-3.0-or-later, Copyright (C) 2026 David (Corey) Herrera and the Ingot contributors
 (`LICENSE`, `NOTICE`; an SPDX line in every file).

@@ -220,57 +220,75 @@ void ingot_predict_contexts(const ingot_predict_model *m, const uint16_t *const 
 }
 
 /* Decoder state in locals (the per-symbol path re-reads the coder from memory after every
- * store; this loop is ~2x faster). The same stream as the generic loop below: the round-trip
- * tests compare the two directions on every predict payload. */
-typedef struct {
-    const ingot_rans_table *tables;
-    const uint8_t *const *slots8;
-    const uint16_t *const *slots16;
-    const uint16_t *words;
-    size_t wp, word_count, pos;
-    uint32_t x[INGOT_RANS_LANES];
-} local_decoder;
-
-static inline int local_symbol(local_decoder *d, uint32_t cx, uint32_t *out) {
-    const ingot_rans_table *t = &d->tables[cx];
-    uint32_t *x = &d->x[d->pos % INGOT_RANS_LANES];
-    uint32_t slot = *x & (INGOT_RANS_TOTAL - 1u);
-    if (!t->used)
-        return -1;
-    uint32_t s = d->slots8[cx]    ? d->slots8[cx][slot]
-                 : d->slots16[cx] ? d->slots16[cx][slot]
-                                  : ingot_fc_search(t, slot);
-    uint32_t v = t->freq[s] * (*x >> INGOT_RANS_PROB_BITS) + slot - t->start[s];
-    if (v < INGOT_RANS_LOW) {
-        if (d->wp >= d->word_count)
-            return -1;
-        v = (v << 16) | d->words[d->wp++];
-    }
-    *x = v;
-    d->pos++;
-    *out = s;
-    return 0;
-}
+ * store). The same stream as the generic loop below: the round-trip tests compare the two
+ * directions on every predict payload. Per weight: the sign flip from a binary context (its
+ * start and two frequencies copied into one small array), the symbol from a compact lookup,
+ * five raw bits read straight from the raw stream; renormalization without a branch (a word is
+ * read whenever one is left and used only when the state needs it). */
+static void decode_generic(ingot_fcoder *c, uint32_t zcount, const uint8_t *ctx, uint16_t *dst,
+                           size_t n);
 
 static void decode_local(ingot_fcoder *c, uint32_t zcount, const uint8_t *ctx, uint16_t *dst,
                          size_t n) {
-    local_decoder d = {c->tables, c->slots8, c->slots16, c->words, c->wp, c->word_count, c->n,
-                       {0}};
-    memcpy(d.x, c->x, sizeof(d.x));
-    ingot_bit_reader raw = c->raw_in;
-    int bad = 0;
-    for (size_t i = 0; !bad && i < n; i++) {
-        uint32_t neg = ctx[i] >> 7, z = ctx[i] & 0x7Fu, flip = 0, sym = 0, low = 0;
-        bad = local_symbol(&d, z, &flip) || local_symbol(&d, zcount + 2 * z + flip, &sym) ||
-              ingot_bits_get(&raw, LOW_BITS, &low);
+    enum { ZMAX = INGOT_PREDICT_MAX_CLASSES * INGOT_PREDICT_BUCKETS };
+    uint32_t bin[ZMAX][3]; /* start of symbol 1, freq of 0, freq of 1 (0: empty context) */
+    uint64_t bit = c->raw_in.bitpos;
+    if (zcount > ZMAX) {
+        decode_generic(c, zcount, ctx, dst, n);
+        return;
+    }
+    for (uint32_t z = 0; z < zcount; z++) {
+        const ingot_rans_table *t = &c->tables[z];
+        bin[z][0] = t->start[1];
+        bin[z][1] = t->freq[0];
+        bin[z][2] = t->freq[1];
+    }
+    const ingot_rans_dec *const *dec = c->dec + zcount;
+    const uint16_t *words = c->words;
+    const uint8_t *raw = c->raw_in.buf;
+    size_t wp = c->wp, wc = c->word_count, pos = c->n, raw_size = c->raw_in.size;
+    uint32_t x[INGOT_RANS_LANES];
+    memcpy(x, c->x, sizeof(x));
+    int bad = (bit + (uint64_t)LOW_BITS * n + 7) / 8 > raw_size;
+    for (size_t i = 0; !bad && i < n; i++, pos += 2) {
+        uint32_t neg = ctx[i] >> 7, z = ctx[i] & 0x7Fu;
+        uint32_t *xa = &x[pos % INGOT_RANS_LANES], xv = *xa, slot = xv & (INGOT_RANS_TOTAL - 1u);
+        uint32_t flip = slot >= bin[z][0];
+        uint32_t f = bin[z][1 + flip], start = flip ? bin[z][0] : 0;
+        uint32_t v = f * (xv >> INGOT_RANS_PROB_BITS) + slot - start;
+        bad = (f == 0) | ingot_rans_renorm(xa, v, words, wc, &wp);
+        const ingot_rans_dec *d = dec[2 * z + flip];
+        if (!d) {
+            bad = 1;
+            break;
+        }
+        uint32_t *xb = &x[(pos + 1) % INGOT_RANS_LANES];
+        uint32_t sym = ingot_rans_dec_symbol(d, *xb, &v);
+        bad |= ingot_rans_renorm(xb, v, words, wc, &wp);
+        size_t k = (size_t)(bit >> 3);
+        uint32_t two = raw[k] | (k + 1 < raw_size ? (uint32_t)raw[k + 1] << 8 : 0u);
+        uint32_t low = (two >> (bit & 7)) & ((1u << LOW_BITS) - 1u);
+        bit += LOW_BITS;
         dst[i] = (uint16_t)(((flip ^ neg) << 15) | (sym << 5) | low);
     }
-    memcpy(c->x, d.x, sizeof(d.x));
-    c->wp = d.wp;
-    c->n = d.pos;
-    c->raw_in = raw;
+    memcpy(c->x, x, sizeof(x));
+    c->wp = wp;
+    c->n = pos;
+    c->raw_in.bitpos = bit;
     if (bad)
         c->err = -INGOT_ECORRUPT;
+}
+
+/* The per-symbol coder path, for a context count the local loop has no room for. */
+static void decode_generic(ingot_fcoder *c, uint32_t zcount, const uint8_t *ctx, uint16_t *dst,
+                           size_t n) {
+    for (size_t i = 0; i < n && !c->err; i++) {
+        uint32_t neg = ctx[i] >> 7, z = ctx[i] & 0x7Fu;
+        uint32_t flip = ingot_fc_sym(c, z, 0);
+        uint32_t sym = ingot_fc_sym(c, zcount + 2 * z + flip, 0);
+        uint32_t low = ingot_fc_raw(c, LOW_BITS, 0);
+        dst[i] = (uint16_t)(((flip ^ neg) << 15) | (sym << 5) | low);
+    }
 }
 
 void ingot_predict_code(ingot_fcoder *c, const ingot_predict_model *m, const uint8_t *ctx,
