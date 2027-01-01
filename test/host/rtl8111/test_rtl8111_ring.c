@@ -4,6 +4,7 @@
 
 #include "fake_chip.h"
 #include "test_check.h"
+#include "../../../efi/ns_net.h"
 
 #include <string.h>
 
@@ -269,7 +270,55 @@ static void test_stack_wrappers(void) {
     CHECK(!rtl8111_snp_is_installed(), "not installed with the link down");
 }
 
+/* ---- Phase 4: status + reset ---- */
+
+extern ns_state fake_ns;
+
+static void test_status_and_reset(void) {
+    CHECK(bring_up(1), "up");
+    uint8_t f[100], out[2048];
+    int len = 0;
+    make_frame(f, 100, 4);
+    fake_rx_inject(&chip, f, 100, 0, 1);
+    rtl8111_rx_poll(out, sizeof(out), &len);
+    memset(&fake_ns, 0, sizeof(fake_ns));
+    fake_ns.driver = NS_DRIVER_RTL8111;
+    fake_ns.ip_ready = 1;
+    fake_ns.ip[0] = 10; fake_ns.ip[1] = 0; fake_ns.ip[2] = 2; fake_ns.ip[3] = 15;
+    fake_console_clear();
+    rtl8111_status_cmd();
+    CHECK(strstr(fake_console(), "Link: 1000 Mbps full-duplex") != NULL, "status link");
+    CHECK(strstr(fake_console(), "RX: 1 ok") != NULL, "status counters");
+    CHECK(strstr(fake_console(), "IP: 10.0.2.15 (via DHCP)") != NULL, "status IP");
+    fake_ns.driver = NS_DRIVER_E1000E;
+    fake_console_clear();
+    rtl8111_status_cmd();
+    CHECK(strstr(fake_console(), "IP:") == NULL, "no IP line when the stack runs elsewhere");
+
+    rtl_desc *rx_before = g_rtl8111.rx.descs;
+    int resets_before = 0;
+    for (int i = 0; i < chip.n_events; i++) resets_before += chip.events[i] == EV_RESET_WRITTEN;
+    fake_console_clear();
+    rtl8111_reset_cmd();
+    int resets_after = 0;
+    for (int i = 0; i < chip.n_events; i++) resets_after += chip.events[i] == EV_RESET_WRITTEN;
+    CHECK(resets_after == resets_before + 1, "reset: chip reset once more");
+    /* probe never idles RX; the reset must: idle (stop) first, then the chip reset */
+    int last_reset = -1;
+    for (int i = 0; i < chip.n_events; i++)
+        if (chip.events[i] == EV_RESET_WRITTEN) last_reset = i;
+    int idle = fake_event_index(&chip, EV_RX_IDLE);
+    CHECK(idle > fake_event_index(&chip, EV_RESET_WRITTEN) && idle < last_reset,
+          "reset: RX idled (stop) before the chip reset");
+    CHECK(g_rtl8111.rings_up && g_rtl8111.rx.cur == 0 && g_rtl8111.rx.descs == rx_before,
+          "reset: same rings, back at slot 0");
+    CHECK(strstr(fake_console(), "up again") != NULL, "reset message");
+    fake_rx_inject(&chip, f, 100, 0, 1);
+    CHECK(rtl8111_rx_poll(out, sizeof(out), &len) == 1 && len == 100, "frames flow after reset");
+}
+
 void ring_tests(void) {
+    test_status_and_reset();
     test_stack_wrappers();
     test_phy_sequence();
     test_phy_timeout_reported();

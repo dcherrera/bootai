@@ -3,6 +3,7 @@
  */
 
 #include "fake_chip.h"
+#include "../../../efi/ns_net.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,12 @@ void print_hex8(uint8_t v) {
 }
 
 EFI_STATUS efi_read_key(EFI_INPUT_KEY *key) { (void)key; return EFI_SUCCESS; }
+
+/* ns_* stack stubs (status shows the IP when the stack runs over this NIC) */
+ns_state fake_ns;
+ns_state *ns_get_state(void) { return &fake_ns; }
+int ns_is_ready(void) { return fake_ns.ip_ready; }
+void ns_get_ip(uint8_t *ip) { memcpy(ip, fake_ns.ip, 4); }
 
 void fake_console_clear(void) { console_len = 0; console[0] = '\0'; }
 const char *fake_console(void) { return console; }
@@ -152,6 +159,8 @@ static void reg_read(fake_chip *c, uint64_t off, int n, void *buf) {
 static void reg_write(fake_chip *c, uint64_t off, int n, const void *buf) {
     memcpy(&c->regs[off], buf, (size_t)n);
     if (off == RTL_PHYAR && n == 4) phyar_write(c, get32(&c->regs[RTL_PHYAR]));
+    if (off == RTL_RXCFG && n == 4 && (get32(&c->regs[RTL_RXCFG]) & RTL_RXCFG_ACCEPT_MASK) == 0)
+        log_event(c, EV_RX_IDLE);
     if (off == RTL_RXDESC_LO) c->rx_idx = 0;
     if (off == RTL_TXDESC_LO) c->tx_idx = 0;
     if (off == c->doorbell && n == 1 && (c->regs[off] & RTL_TXPOLL_NPQ)) {

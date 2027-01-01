@@ -4,6 +4,7 @@
 #   test/qemu/rtl8139_boot.sh probe   # no option ROM: BootAI's rtl8111 driver must take the NIC
 #   test/qemu/rtl8139_boot.sh owned   # QEMU's iPXE ROM binds the NIC: the driver must skip it
 #   test/qemu/rtl8139_boot.sh arp     # types "rtl8111 arp" on the console; the frame must be on the wire
+#   test/qemu/rtl8139_boot.sh reset   # "rtl8111 reset", then "rtl8111 arp": frames still flow after a re-init
 #   test/qemu/rtl8139_boot.sh http    # DHCP over the rtl8111 stack, "serve 8080", HTTP + mgmt API via hostfwd
 #   test/qemu/rtl8139_boot.sh e1000e  # regression: an e1000e NIC still gets its lease; rtl8111 stays out
 #
@@ -29,7 +30,8 @@ vars_src="$share/edk2-i386-vars.fd"
 [[ -f $EFI ]] || { echo "FAIL: $EFI missing (make efi)"; exit 2; }
 
 rom="romfile="
-cmd=""
+cmds=()    # console commands, typed in order
+gates=()   # the log line each one waits for
 deny=("owned by a firmware driver")
 case $mode in
     probe) want=("rtl8111: \[10ec:8139\]" "rtl8111: RTL8139C\+ XID 748" "rtl8111: MAC $MAC"
@@ -37,9 +39,11 @@ case $mode in
     owned) rom=""
            want=("rtl8111: \[10ec:8139\].*owned by a firmware driver, skipped")
            deny=("rtl8111: reset OK") ;;
-    arp)   cmd="rtl8111 arp"
+    arp)   cmds=("rtl8111 arp"); gates=("Commands:")
            want=("rtl8111: ARP sent \(28 bytes, src=$MAC\)") ;;
-    http)  cmd="serve 8080"
+    reset) cmds=("rtl8111 reset" "rtl8111 arp"); gates=("Commands:" "rtl8111: up again")
+           want=("rtl8111: up again" "rtl8111: ARP sent \(28 bytes, src=$MAC\)") ;;
+    http)  cmds=("serve 8080"); gates=("Commands:")
            want=("using rtl8111 custom stack" "DHCP: ACK .*IP 10\.0\.2\.15" "HTTP server listening") ;;
     e1000e) nic=e1000e
            want=("using e1000e custom stack" "DHCP: ACK .*IP 10\.0\.2\.15")
@@ -79,14 +83,14 @@ done_markers() {
 ok=0
 typed=0
 for (( t = 0; t < TIMEOUT; t++ )); do
-    if [[ -n $cmd && $typed == 0 ]] && have "Commands:"; then
+    if (( typed < ${#cmds[@]} )) && have "${gates[$typed]}"; then
         sleep 1
-        printf '%s\r' "$cmd" >&3
-        typed=1
+        printf '%s\r' "${cmds[$typed]}" >&3
+        typed=$((typed + 1))
     fi
     if done_markers; then ok=1; break; fi
     kill -0 "$pid" 2>/dev/null || break
-    [[ -z $cmd ]] && have "Commands:" && ! done_markers && break   # REPL reached without the markers
+    (( ${#cmds[@]} == 0 )) && have "Commands:" && ! done_markers && break   # REPL reached without the markers
     sleep 1
 done
 sleep 2   # let a forbidden line after the markers land
@@ -114,7 +118,7 @@ rm -f "$fifo"
 for m in "${deny[@]}"; do
     if have "$m"; then echo "FAIL ($mode): forbidden line: $m"; ok=0; fi
 done
-if [[ $mode == arp && $ok == 1 ]]; then
+if [[ ($mode == arp || $mode == reset) && $ok == 1 ]]; then
     # the frame must really have left the NIC: broadcast ARP from our MAC, padded to 60
     wire=$(tcpdump -nn -e -r "$pcap" 2>/dev/null | grep -E "$MAC > ff:ff:ff:ff:ff:ff, ethertype ARP .*length 60")
     if [[ -z $wire ]]; then echo "FAIL ($mode): no 60-byte ARP from $MAC in $pcap"; ok=0

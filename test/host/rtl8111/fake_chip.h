@@ -11,7 +11,7 @@
 
 #define FAKE_MAX_EVENTS 64
 
-enum fake_event { EV_DECODE_ON = 1, EV_BUSMASTER_ON, EV_RESET_WRITTEN, EV_IMR_WRITTEN };
+enum fake_event { EV_DECODE_ON = 1, EV_BUSMASTER_ON, EV_RESET_WRITTEN, EV_IMR_WRITTEN, EV_RX_IDLE };
 
 typedef struct {
     EFI_PCI_IO_PROTOCOL proto;     /* first: the driver sees this */

@@ -277,6 +277,7 @@ test-qemu-rtl8139: all_bootai.efi
 	test/qemu/rtl8139_boot.sh probe
 	test/qemu/rtl8139_boot.sh owned
 	test/qemu/rtl8139_boot.sh arp
+	test/qemu/rtl8139_boot.sh reset
 	test/qemu/rtl8139_boot.sh http
 	test/qemu/rtl8139_boot.sh e1000e
 

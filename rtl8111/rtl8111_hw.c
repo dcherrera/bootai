@@ -4,6 +4,7 @@
  * Phase 0: PCI probe (skips a NIC a firmware driver already owns), register
  * BAR pick, reset before bus mastering, chip ID from TxConfig, MAC read.
  * Phase 1: PHY access (PHYAR), PHY wake + autonegotiation, link state.
+ * Phase 4: re-init (rtl8111 reset).
  *
  * Reference: OpenBSD sys/dev/ic/re.c (init order, per-chip flags).
  * Drives the 8168E-VL (PCIe gigabit, the tested target) and the 8139C+ (QEMU rtl8139).
@@ -225,7 +226,7 @@ int rtl8111_link_check(void) {
     return d->link_up;
 }
 
-static void rtl8111_wait_link(void) {
+void rtl8111_wait_link(void) {
     efi_print_ascii("  rtl8111: waiting for link");
     for (int i = 0; i < 50; i++) {
         if (rtl8111_link_check()) {
@@ -382,4 +383,24 @@ int rtl8111_is_found(void) {
 void rtl8111_get_mac(uint8_t *mac) {
     for (int i = 0; i < 6; i++)
         mac[i] = g_rtl8111.mac[i];
+}
+
+/* Stop, reset and bring the NIC up again on the same rings. 0 = up. */
+int rtl8111_reinit(void) {
+    if (!g_rtl8111_found)
+        return -1;
+    rtl8111_stop();
+    if (rtl8111_reset() != 0) {
+        efi_print_ascii("  rtl8111: reset never completed\r\n");
+        return -1;
+    }
+    rtl_wr16(RTL_IMR, 0);
+    rtl_wr16(RTL_ISR, 0xFFFF);
+    rtl8111_phy_start();
+    if (rtl8111_rings_start() != 0) {
+        efi_print_ascii("  rtl8111: ring allocation failed\r\n");
+        return -1;
+    }
+    rtl8111_wait_link();
+    return 0;
 }
