@@ -35,6 +35,7 @@
 #define RTL_RXCFG        0x44
 #define RTL_EECMD        0x50    /* 8-bit EEPROM / config lock */
 #define RTL_CFG1         0x52
+#define RTL_MSR_8139     0x58    /* 8139C+ media status (8-bit) */
 #define RTL_PHYAR        0x60    /* 8168 PHY access */
 #define RTL_BMCR_8139    0x62    /* 8139C+ PHY control (16-bit) */
 #define RTL_BMSR_8139    0x64    /* 8139C+ PHY status (16-bit) */
@@ -97,6 +98,10 @@
 #define RTL_PHYSTAT_10        0x04
 #define RTL_PHYSTAT_100       0x08
 #define RTL_PHYSTAT_1000      0x10
+
+/* ---- RTL_MSR_8139 ---- */
+
+#define RTL_MSR_SPEED10       0x08    /* set = 10 Mb/s, clear = 100 Mb/s */
 
 /* ---- RTL_CPCMD ---- */
 

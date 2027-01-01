@@ -21,6 +21,39 @@ typedef struct {
     uint32_t rxcfg_extra;    /* extra RXCFG bits (early-off) */
 } rtl8111_chip;
 
+/* ---- DMA rings ---- */
+
+#define RTL8111_RX_COUNT    64
+#define RTL8111_TX_COUNT    64
+#define RTL8111_BUF_SIZE    2048
+
+typedef struct {
+    uint64_t paddr;
+    void    *vaddr;
+    uint32_t size;
+} rtl8111_dma;
+
+typedef struct {
+    rtl8111_dma desc_dma;    /* RX_COUNT descriptors */
+    rtl8111_dma buf_dma;     /* RX_COUNT x BUF_SIZE */
+    rtl_desc   *descs;
+    uint32_t    cur;         /* next slot the chip fills */
+} rtl8111_rx_ring;
+
+typedef struct {
+    rtl8111_dma desc_dma;    /* TX_COUNT descriptors */
+    rtl8111_dma buf_dma;     /* TX_COUNT x BUF_SIZE, one buffer per slot */
+    rtl_desc   *descs;
+    uint32_t    prod;        /* next slot to fill */
+    uint32_t    cons;        /* oldest slot not yet reclaimed */
+    uint32_t    used;        /* slots given to the chip */
+} rtl8111_tx_ring;
+
+typedef struct {
+    uint32_t rx_ok, rx_drop_err, rx_drop_frag;
+    uint32_t tx_ok, tx_err, tx_full;
+} rtl8111_counters;
+
 typedef struct {
     EFI_PCI_IO_PROTOCOL *pci_io;
     uint16_t device_id;
@@ -29,6 +62,14 @@ typedef struct {
     uint32_t txcfg;          /* raw TxConfig at probe */
     rtl8111_chip chip;       /* copy of the matched row */
     uint8_t  mac[6];
+    int      rings_up;       /* 1 after rtl8111_rings_start() */
+    int      link_up;
+    uint16_t link_speed;     /* 10, 100, 1000 */
+    uint8_t  link_fdx;
+    uint32_t polls;          /* rx_poll calls, paces the stuck-TX kick */
+    rtl8111_rx_ring  rx;
+    rtl8111_tx_ring  tx;
+    rtl8111_counters cnt;
 } rtl8111_dev;
 
 extern rtl8111_dev g_rtl8111;
@@ -52,3 +93,22 @@ int rtl8111_pick_bar(uint32_t bar0, uint32_t bar1, uint32_t bar2, uint32_t bar2_
 
 /* Chip reset: 0 = done, -1 = RESET bit never cleared */
 int rtl8111_reset(void);
+
+/* PHY (8168: through PHYAR). 0 = ok, -1 = timeout */
+int  rtl8111_phy_read(uint32_t reg, uint16_t *val);
+int  rtl8111_phy_write(uint32_t reg, uint16_t val);
+/* Wake the PHY and start autonegotiation (both chips) */
+void rtl8111_phy_start(void);
+/* Read link state into g_rtl8111.link_*; returns link_up */
+int  rtl8111_link_check(void);
+
+/* Rings (rtl8111_ring.c). rings_start: 0 = ok, -1 = allocation failed */
+int  rtl8111_rings_start(void);
+void rtl8111_stop(void);
+void rtl8111_tx_reclaim(void);
+
+/* Print helpers (rtl8111_hw.c) */
+void rtl_print_dec(UINTN val);
+void rtl_print_hex(uint32_t val, int digits);
+void rtl_print_mac(const uint8_t *mac);
+void rtl_print_loc(EFI_PCI_IO_PROTOCOL *pci_io);
