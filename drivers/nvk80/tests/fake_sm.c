@@ -307,8 +307,11 @@ static int lane_op(warp *wp, int lane, u64 w, u64 pc) {
     }
     if ((w & 0x7fc0000000000003ull) == 0x7cc0000000000002ull) return 0;   /* membar */
     if ((w & 0xffc0000000000003ull) == 0x8580000000000002ull) return 0;   /* nop */
-    if (rreg(wp, lane, s1r, &a, pc, w) || src2(wp, lane, w, pc, &b)) return -1;
-    switch (w & 0x3fc0000000000003ull) {
+    /* mov and cvt have no src1: those bits are their types and lane mask */
+    u64 op = w & 0x3fc0000000000003ull;
+    int no_src1 = op == 0x24c0000000000002ull || op == 0x2580000000000002ull || op == 0x25c0000000000002ull;
+    if ((!no_src1 && rreg(wp, lane, s1r, &a, pc, w)) || src2(wp, lane, w, pc, &b)) return -1;
+    switch (op) {
     case 0x1b00000000000002ull: case 0x1b40000000000002ull: {   /* set $p $p cond s1 s2 (mask 0x3f80) */
         int r = icmp((int)F(w, 0x34, 3), (int)F(w, 0x33, 1), a, b);
         if (F(w, 0x2e, 1)) return fail(FSM_UNMODELED, pc, w);
