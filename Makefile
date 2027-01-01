@@ -52,7 +52,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-netfetch test-qemu-netload test-qemu-rtl8139
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-netfetch test-qemu-netload test-qemu-rtl8139 test-ssh-crypto
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -301,6 +301,13 @@ test-qemu-rtl8139: all_bootai.efi
 	test/qemu/rtl8139_boot.sh reset
 	test/qemu/rtl8139_boot.sh http
 	test/qemu/rtl8139_boot.sh e1000e
+
+# SSH crypto known-answer tests (ssh plan 1.4): SHA-256, X25519, Ed25519, chacha20-poly1305@openssh.com
+SSH_CRYPTO_SRC = ssh/ba_chachapoly_ssh.c efi/ba_sha256.c efi/crypto/monocypher.c efi/crypto/monocypher-ed25519.c
+test-ssh-crypto: test/host/ssh/test_ssh_crypto.c $(SSH_CRYPTO_SRC) ssh/ba_chachapoly_ssh.h
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -I . -o build/test/test_ssh_crypto test/host/ssh/test_ssh_crypto.c $(SSH_CRYPTO_SRC)
+	./build/test/test_ssh_crypto
 
 clean:
 	rm -f $(ALL_OBJ) $(PHASE1_OBJ) $(PHASE3_OBJ) $(PHASE4_OBJ) \
