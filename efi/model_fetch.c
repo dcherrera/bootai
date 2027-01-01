@@ -12,6 +12,8 @@
 #include "../model/ingot_decode.h"
 #include "../model/st_to_btw.h"
 
+void *memcpy(void *dest, const void *src, size_t n);
+
 extern ba_model     *g_model;
 extern ba_tokenizer *g_tok;
 const char *efi_get_model_store(void);
@@ -142,9 +144,8 @@ static int fetch_checked(const char *dir, const ba_manifest_entry *e, void **buf
 typedef struct {
     ba_http_stream st;
     uint64_t       pos;        /* .ingot bytes handed to the decoder */
-    ba_sha256_ctx  sha;        /* of the .ingot, checked against the manifest */
     uint64_t       t0, per_ms, next_report;
-    uint64_t       sha_ticks, wait_ticks;   /* time in the .ingot hash, and waiting on the network */
+    uint64_t       wait_ticks; /* time waiting on the network */
 } ingot_feed;
 
 /* Ingot's read callback: the next bytes of the download, waiting for them if needed */
@@ -161,11 +162,7 @@ static int feed_read(void *ctx, void *buf, size_t n, size_t *got) {
     uint64_t have = ba_http_stream_have(&f->st);
     if (have <= f->pos) return -9;                           /* -INGOT_ETRUNCATED: download died */
     uint64_t take = have - f->pos < n ? have - f->pos : n;
-    uint64_t t = rdtsc64();
-    ba_sha256_update(&f->sha, f->st.buf + f->pos, take);
-    f->sha_ticks += rdtsc64() - t;
-    uint8_t *d = buf;
-    for (uint64_t i = 0; i < take; i++) d[i] = f->st.buf[f->pos + i];
+    memcpy(buf, f->st.buf + f->pos, (size_t)take);
     f->pos += take;
     *got = (size_t)take;
     return 0;
@@ -187,9 +184,9 @@ static void feed_progress(void *ctx, uint64_t done, uint64_t total) {
 
 /*
  * Fetch model.safetensors.ingot and decode it while it arrives into the original
- * model.safetensors (Ingot checks every tensor and the file SHA-256; we also check the .ingot
- * and the rebuilt file against the manifest), then lay it out as a bf16 .btw. On success the
- * caller owns *btw (AllocatePages, *btw_size bytes).
+ * model.safetensors (Ingot checks every tensor and the file SHA-256; we check the rebuilt file
+ * against the manifest, and the .ingot too when something failed), then lay it out as a bf16
+ * .btw. On success the caller owns *btw (AllocatePages, *btw_size bytes).
  */
 static int ingot_fetch_decode(const char *dir, const ba_manifest_entry *ei, const ba_manifest_entry *es,
                               const ba_manifest_entry *ec, void **btw, uint64_t *btw_size) {
@@ -236,8 +233,7 @@ static int ingot_fetch_decode(const char *dir, const ba_manifest_entry *ei, cons
         return 0;
     }
     f.pos = 0;
-    f.sha_ticks = f.wait_ticks = 0;
-    ba_sha256_init(&f.sha);
+    f.wait_ticks = 0;
     f.per_ms = f.st.per_ms;
     f.next_report = 128ull << 20;
     f.t0 = rdtsc64();
@@ -246,62 +242,50 @@ static int ingot_fetch_decode(const char *dir, const ba_manifest_entry *ei, cons
     int drc = f.st.size == ei->size
             ? ba_ingot_decode(feed_read, &f, feed_progress, &f, sbuf, es->size, &res) : 1;
     uint64_t dec_ms = (rdtsc64() - f.t0) / f.per_ms;
-    uint64_t fed = f.pos;
     void *ibuf = 0;
     uint64_t isize = 0;
     int frc = ba_http_stream_finish(&f.st, &ibuf, &isize);      /* prints the fetch rate */
-    /* A decode that stopped early left the rest of the .ingot unhashed: hash it now, so a
-     * damaged download reports as such and not as a bad file */
-    if (ibuf && fed < isize) {
-        ba_sha256_update(&f.sha, (const uint8_t *)ibuf + fed, isize - fed);
-        fed = isize;
-    }
-    uint8_t got[32];
-    ba_sha256_final(&f.sha, got);
-    if (ibuf) free_buf(ibuf, isize);
 
     if (drc == 1 || frc != BA_FETCH_OK) {
+        if (ibuf) free_buf(ibuf, isize);
         efi_print_ascii(drc == 1 ? "  model: size mismatch on " : "  netload: download failed: ");
         efi_print_ascii(ei->name);
         efi_print_ascii("\r\n");
         gBS->FreePages(saddr, spages);
         return 0;
     }
-    if (fed != ei->size || !same_sha(got, ei->sha256)) {
-        efi_print_ascii("  model: sha256 MISMATCH on ");
-        efi_print_ascii(ei->name);
-        efi_print_ascii(": got ");
-        print_hex(got, 32);
+    /* On success the rebuilt file's SHA-256 = the manifest's original covers every byte, so the
+     * .ingot is hashed only when something failed: a damaged download then reports as such and
+     * not as a bad file */
+    if (drc != 0 || res.size != es->size || !same_sha(res.sha256, es->sha256)) {
+        uint8_t got[32];
+        ba_sha256((const uint8_t *)ibuf, isize, got);
+        free_buf(ibuf, isize);
+        if (isize != ei->size || !same_sha(got, ei->sha256)) {
+            efi_print_ascii("  model: sha256 MISMATCH on ");
+            efi_print_ascii(ei->name);
+            efi_print_ascii(": got ");
+            print_hex(got, 32);
+        } else if (drc != 0) {
+            efi_print_ascii("  ingot: decode failed: ");
+            efi_print_ascii(ba_ingot_strerror(drc));
+        } else {
+            efi_print_ascii("  model: sha256 MISMATCH on model.safetensors (rebuilt): got ");
+            print_hex(res.sha256, 32);
+        }
         efi_print_ascii("\r\n");
         gBS->FreePages(saddr, spages);
         return 0;
     }
-    if (drc != 0) {
-        efi_print_ascii("  ingot: decode failed: ");
-        efi_print_ascii(ba_ingot_strerror(drc));
-        efi_print_ascii("\r\n");
-        gBS->FreePages(saddr, spages);
-        return 0;
-    }
-    if (res.size != es->size || !same_sha(res.sha256, es->sha256)) {
-        efi_print_ascii("  model: sha256 MISMATCH on model.safetensors (rebuilt): got ");
-        print_hex(res.sha256, 32);
-        efi_print_ascii("\r\n");
-        gBS->FreePages(saddr, spages);
-        return 0;
-    }
+    free_buf(ibuf, isize);
     efi_print_ascii("  ingot: decoded ");
     print_rate(res.size, dec_ms);
     efi_print_ascii(", held ");
     print_u64(res.held_peak >> 20);
     efi_print_ascii(" MB; of that: network wait ");
     print_u64(f.wait_ticks / f.per_ms);
-    efi_print_ascii(" ms, .ingot sha256 ");
-    print_u64(f.sha_ticks / f.per_ms);
     efi_print_ascii(" ms\r\n");
-    efi_print_ascii("  model: sha256 ok (");
-    efi_print_ascii(ei->name);
-    efi_print_ascii(", rebuilt model.safetensors = original)\r\n");
+    efi_print_ascii("  model: sha256 ok (rebuilt model.safetensors = original)\r\n");
 
     /* bf16 .btw, then the safetensors buffer goes */
     uint64_t t1 = rdtsc64();
