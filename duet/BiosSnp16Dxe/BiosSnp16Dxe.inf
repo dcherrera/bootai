@@ -1,0 +1,59 @@
+## @file
+# SNP driver on a legacy NIC ROM's UNDI, for DUET (no CSM).
+#
+# From EDK2 IntelFrameworkModulePkg/Csm/BiosThunk/Snp16Dxe (edk2-stable201905),
+# with the CSM LegacyBios protocol replaced by OpenCore's real-mode thunk.
+#
+# Copyright (c) 1999 - 2018, Intel Corporation. All rights reserved.<BR>
+#
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  BASE_NAME                            = BiosSnp16
+  MODULE_UNI_FILE                      = BiosSnp16.uni
+  FILE_GUID                            = D0CAA91E-2DE4-4b0d-B3DC-09C67E854E34
+  MODULE_TYPE                          = UEFI_DRIVER
+  INF_VERSION                          = 0x00010005
+  VERSION_STRING                       = 1.0
+  ENTRY_POINT                          = BiosSnp16DriverEntryPoint
+
+[Sources]
+  BiosSnp16.h
+  BiosSnp16.c
+  Misc.c
+  Pxe.h
+  PxeUndi.c
+  ComponentName.c
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  DebugLib
+  BaseMemoryLib
+  UefiBootServicesTableLib
+  UefiLib
+  BaseLib
+  DevicePathLib
+  MemoryAllocationLib
+  OcLegacyThunkLib
+
+[Guids]
+  gEfiEventExitBootServicesGuid         ##CONSUMES  ##Event
+
+[Protocols]
+  gEfiNetworkInterfaceIdentifierProtocolGuid  ##BY_START
+  gEfiDevicePathProtocolGuid                  ##BY_START
+  gEfiDevicePathProtocolGuid                  ##TO_START
+  gEfiSimpleNetworkProtocolGuid               ##BY_START
+  gEfiPciIoProtocolGuid                       ##TO_START
+  gEfiLegacy8259ProtocolGuid                  ##TO_START
+
+[Packages]
+  MdePkg/MdePkg.dec
+  OpenCorePkg/OpenCorePkg.dec
+  OpenCorePkg/OpenDuetPkg.dec
+  OvmfPkg/OvmfPkg.dec
+
+[UserExtensions.TianoCore."ExtraFiles"]
+  BiosSnp16Extra.uni

@@ -29,6 +29,8 @@ ns_state *ns_get_state(void) { return &g_ns; }
 
 /* ---- Init ---- */
 
+static void ns_print_mac(void);
+
 void ns_init(EFI_SIMPLE_NETWORK_PROTOCOL *snp) {
     ns_memset(&g_ns, 0, sizeof(g_ns));
     g_ns.snp = snp;
@@ -45,8 +47,11 @@ void ns_init(EFI_SIMPLE_NETWORK_PROTOCOL *snp) {
         iwn_snp_get_mac(g_ns.mac);
     }
 
+    ns_print_mac();
+}
+
+static void ns_print_mac(void) {
     efi_print_ascii("  ns: init MAC ");
-    /* Print MAC */
     for (int i = 0; i < 6; i++) {
         uint8_t b = g_ns.mac[i];
         char hex[3];
@@ -57,6 +62,15 @@ void ns_init(EFI_SIMPLE_NETWORK_PROTOCOL *snp) {
         if (i < 5) efi_print_ascii(":");
     }
     efi_print_ascii("\r\n");
+}
+
+int ns_init_snp(EFI_SIMPLE_NETWORK_PROTOCOL *snp) {
+    ns_memset(&g_ns, 0, sizeof(g_ns));
+    if (ns_snp_attach(snp, g_ns.mac) != 0) return -1;
+    g_ns.snp = snp;
+    g_ns.driver = NS_DRIVER_SNP;
+    ns_print_mac();
+    return 0;
 }
 
 int ns_is_ready(void) {
@@ -81,6 +95,8 @@ void ns_raw_send(const uint8_t *dst_mac, uint16_t ethertype,
         rtl8111_snp_direct_tx(dst_mac, ethertype, payload, len);
     else if (g_ns.driver == NS_DRIVER_IWN)
         iwn_snp_direct_tx(dst_mac, ethertype, payload, len);
+    else if (g_ns.driver == NS_DRIVER_SNP)
+        ns_snp_tx(dst_mac, ethertype, payload, len);
 }
 
 /* ---- Frame receive + dispatch ---- */
@@ -100,6 +116,8 @@ void ns_poll(void) {
         ret = rtl8111_snp_direct_rx(frame, (int)sizeof(frame), &frame_len);
     else if (g_ns.driver == NS_DRIVER_IWN)
         ret = iwn_snp_direct_rx(frame, (int)sizeof(frame), &frame_len);
+    else if (g_ns.driver == NS_DRIVER_SNP)
+        ret = ns_snp_rx(frame, (int)sizeof(frame), &frame_len);
     else
         return;
 

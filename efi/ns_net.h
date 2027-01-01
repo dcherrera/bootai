@@ -16,6 +16,7 @@
 #define NS_DRIVER_IWN    1
 #define NS_DRIVER_E1000E 2
 #define NS_DRIVER_RTL8111 3
+#define NS_DRIVER_SNP    4   /* a firmware SNP (DUET BiosSnp16, UEFI UNDI) */
 
 /* ---- Network state ---- */
 
@@ -77,6 +78,13 @@ typedef void (*ns_udp_callback)(const uint8_t *data, int len,
 /* ---- Public API: init + poll ---- */
 
 void     ns_init(EFI_SIMPLE_NETWORK_PROTOCOL *snp);
+int      ns_init_snp(EFI_SIMPLE_NETWORK_PROTOCOL *snp);  /* 0 = up */
+
+/* ns_snp.c: frames over a firmware SNP */
+EFI_SIMPLE_NETWORK_PROTOCOL *ns_snp_find(void);
+int      ns_snp_attach(EFI_SIMPLE_NETWORK_PROTOCOL *snp, uint8_t mac[6]);
+void     ns_snp_tx(const uint8_t *dst_mac, uint16_t ethertype, const uint8_t *payload, int len);
+int      ns_snp_rx(uint8_t *frame, int max, int *len);
 int      ns_is_ready(void);      /* 1 after DHCP */
 void     ns_get_ip(uint8_t *ip);  /* Copy our IP */
 void     ns_get_mac(uint8_t *mac);
