@@ -8,6 +8,7 @@
  */
 
 #include "efi.h"
+#include "efi/http_vslot.h"
 #include "ns_net.h"
 
 /* ---- Protocol GUIDs ---- */
@@ -508,6 +509,8 @@ static EFI_STATUS tcp4_connect(EFI_IPv4_ADDRESS *host_ip, uint16_t port, tcp4_co
 EFI_STATUS tcp4_send(tcp4_conn_t *conn, const void *data, UINTN len) {
     EFI_STATUS status;
 
+    if (conn->vconn) return ba_ssh_vconn_send(conn->vconn, data, len) == 0 ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+
     /* Custom stack path (Dell) */
     if (conn->ns_conn) {
         int ret = ns_tcp_send(conn->ns_conn, data, (int)len);
@@ -556,6 +559,8 @@ EFI_STATUS tcp4_send(tcp4_conn_t *conn, const void *data, UINTN len) {
 
 INTN tcp4_recv(tcp4_conn_t *conn, void *buf, UINTN max_len) {
     EFI_STATUS status;
+
+    if (conn->vconn) return -1;     /* a forwarded request is read whole by the server slot */
 
     /* Custom stack path (Dell) */
     if (conn->ns_conn) {
@@ -612,6 +617,11 @@ INTN tcp4_recv(tcp4_conn_t *conn, void *buf, UINTN max_len) {
 }
 
 void tcp4_close(tcp4_conn_t *conn) {
+    if (conn->vconn) {
+        ba_ssh_vconn_close(conn->vconn);
+        conn->vconn = 0;
+        return;
+    }
     /* Custom stack path (Dell) */
     if (conn->ns_conn) {
         ns_tcp_close(conn->ns_conn);

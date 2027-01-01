@@ -85,7 +85,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-check-relocs nvk80-fuc nvk80-nvinit test-nvk80-fuc test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-gpu
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-check-relocs nvk80-fuc nvk80-nvinit test-nvk80-fuc test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-fwd test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-gpu
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -497,6 +497,12 @@ test-ssh-session: test/host/ssh/test_ssh_session.c test/host/ssh/ssh_test_client
 	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o build/test/test_ssh_session test/host/ssh/test_ssh_session.c test/host/ssh/ssh_test_client.c $(SSH_CORE_SRC)
 	./build/test/test_ssh_session
 
+# direct-tcpip channels and held commands (ssh plan 4.7)
+test-ssh-fwd: test/host/ssh/test_ssh_fwd.c test/host/ssh/ssh_test_client.c test/host/ssh/ssh_test_client.h $(SSH_CORE_SRC) $(SSH_CORE_HDR)
+	@mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o build/test/test_ssh_fwd test/host/ssh/test_ssh_fwd.c test/host/ssh/ssh_test_client.c $(SSH_CORE_SRC)
+	./build/test/test_ssh_fwd
+
 build/test/ssh_host_server: test/host/ssh/ssh_host_server.c $(SSH_CORE_SRC) $(SSH_CORE_HDR)
 	mkdir -p build/test
 	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o $@ test/host/ssh/ssh_host_server.c $(SSH_CORE_SRC)
@@ -515,7 +521,7 @@ test-ssh-drbg: test/host/ssh/test_ssh_drbg.c ssh/ba_drbg.c ssh/ba_drbg.h $(SSH_C
 	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o build/test/test_ssh_drbg test/host/ssh/test_ssh_drbg.c ssh/ba_drbg.c $(SSH_CRYPTO_SRC)
 	./build/test/test_ssh_drbg
 
-test-ssh: test-ssh-crypto test-ssh-mlkem test-ssh-session test-ssh-openssh test-ssh-drbg
+test-ssh: test-ssh-crypto test-ssh-mlkem test-ssh-session test-ssh-fwd test-ssh-openssh test-ssh-drbg
 
 clean:
 	rm -f $(ALL_OBJ) $(ALL_OBJ:.o=.d) $(PHASE1_OBJ) $(PHASE3_OBJ) $(PHASE4_OBJ) \
@@ -529,6 +535,7 @@ test-qemu-gpu: all_bootai.efi
 test-qemu-ssh: all_bootai.efi
 	test/qemu/ssh_boot.sh repl
 	test/qemu/ssh_boot.sh serve
+	test/qemu/ssh_boot.sh tunnel
 	test/qemu/ssh_boot.sh rng
 	test/qemu/ssh_boot.sh jitter
 	test/qemu/ssh_boot.sh off
