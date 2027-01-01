@@ -4,6 +4,7 @@
 > Rules: pure C, BootAI conventions (`ba_` prefix). No OpenSSL/libssh. Tests and scripts live in the repo.
 > Every gate is shown red before it is trusted green. Commits carry no AI attribution. Agents push
 > branches; David merges.
+> Network boot (bank-3): this plan runs as `bootai_netboot_plan.md` Phase 6, with the changes in `bootai_netboot_spec.md` §6.2.
 
 ---
 
