@@ -284,11 +284,15 @@ static void out_free_late(out_thread *o, uint8_t *p, uint64_t end, uint64_t n) {
 }
 
 /* The next n output bytes, in order: placed (write_at), observed by the write callback, hashed
- * (on the output thread, from a copy, when there is one). */
+ * (on the output thread: from a copy, or where they were placed when read_view lends them). */
 static int emit(stream_state *s, const uint8_t *p, size_t n) {
     int rc = s->opt->write_at ? s->opt->write_at(s->opt->write_at_ctx, s->out_pos, p, n) : 0;
+    const uint8_t *view = !rc && s->out && s->opt->write_at && s->opt->read_view
+                              ? s->opt->read_view(s->opt->read_view_ctx, s->out_pos, n)
+                              : NULL; /* placed in memory: the thread hashes it there */
     if (!rc)
-        rc = s->out ? out_copy(s->out, p, n) : consume(s, p, n, s->out_pos + n);
+        rc = view ? out_ref(s->out, view, n)
+             : s->out ? out_copy(s->out, p, n) : consume(s, p, n, s->out_pos + n);
     if (!rc)
         s->out_pos += n;
     return rc;

@@ -20,7 +20,7 @@ CFLAGS += -DDEBUG_REMOTE
 endif
 
 # Phase 1: EFI layer only (console + input + memory)
-EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_tcp_api.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c \
+EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_tcp_api.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c efi/ba_ap.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c \
             efi/ssh_server.c efi/ba_entropy.c ssh/ba_ssh_transport.c ssh/ba_ssh_auth.c ssh/ba_ssh_channel.c \
             ssh/ba_ssh_wire.c ssh/ba_ssh_keys.c ssh/ba_chachapoly_ssh.c ssh/ba_drbg.c \
             efi/crypto/monocypher.c efi/crypto/monocypher-ed25519.c

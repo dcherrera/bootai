@@ -1,8 +1,9 @@
 /*
  * ingot_libc.c — the libc pieces the vendored Ingot decoder (third_party/ingot) needs that
  * uefi_libc.c does not have. Built with -Iefi/ingot_compat (see its README): memory is
- * uefi_malloc, files/directories/mmap always fail (BootAI feeds Ingot from a callback), and
- * pthread_create always fails, so Ingot runs its work inline on this core.
+ * uefi_malloc, files/directories/mmap always fail (BootAI feeds Ingot from a callback), and a
+ * thread runs on an AP (efi/ba_ap.c) when ba_ingot_threads_on allows it, else Ingot runs the
+ * work inline on this core.
  */
 
 #include <stddef.h>
@@ -20,6 +21,7 @@
 #include "ingot_compat/sys/mman.h"
 #include "ingot_compat/dirent.h"
 #include "ingot_compat/pthread.h"
+#include "ba_ap.h"
 
 int ba_ingot_errno;
 
@@ -280,20 +282,57 @@ int closedir(DIR *d) {
     return 0;
 }
 
-/* ---- threads: one core ---- */
+/* ---- threads: one per AP (efi/ba_ap.c), only while ba_ingot_threads_on() allows ----
+ * pthread_create posts the thread to an idle AP and fails when none is (Ingot then runs the work
+ * inline). Mutexes spin; a condition variable is a counter that waiters spin on. A wait on the
+ * boot core calls the idle hook now and then (BootAI keeps its download moving there); an AP
+ * never calls it. */
+
+typedef struct {
+    void *(*fn)(void *);
+    void *arg;
+} thread_start;
+
+static thread_start g_start[BA_AP_MAX];
+static int g_threads_on;
+static void (*g_idle)(void *);
+static void *g_idle_ctx;
+
+void ba_ingot_threads_on(int on, void (*idle)(void *), void *ctx) {
+    g_threads_on = on;
+    g_idle = idle;
+    g_idle_ctx = ctx;
+}
+
+static void run_thread(void *p) {
+    thread_start *s = p;
+    s->fn(s->arg);
+}
+
+static void spin_wait(uint32_t spin, int on_ap) {
+    __asm__ volatile("pause" ::: "memory");
+    if (!on_ap && g_idle && (spin & 1023) == 1023) g_idle(g_idle_ctx);
+}
 
 int pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *), void *arg) {
-    (void)t;
     (void)a;
-    (void)fn;
-    (void)arg;
+    if (!g_threads_on || ba_ap_self()) return EAGAIN;
+    for (int i = 0; i < ba_ap_count(); i++) {
+        if (!ba_ap_idle(i)) continue;      /* only this core posts: idle stays idle */
+        g_start[i].fn = fn;
+        g_start[i].arg = arg;
+        if (ba_ap_post(i, run_thread, &g_start[i]) == 0) {
+            t->ap = i;
+            return 0;
+        }
+    }
     return EAGAIN;
 }
 
 int pthread_join(pthread_t t, void **ret) {
-    (void)t;
-    (void)ret;
-    return EINVAL;
+    if (ret) *ret = 0;
+    ba_ap_join(t.ap, g_idle, g_idle_ctx);
+    return 0;
 }
 
 int pthread_once(pthread_once_t *once, void (*fn)(void)) {
@@ -305,8 +344,8 @@ int pthread_once(pthread_once_t *once, void (*fn)(void)) {
 }
 
 int pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a) {
-    (void)m;
     (void)a;
+    m->locked = 0;
     return 0;
 }
 
@@ -316,18 +355,22 @@ int pthread_mutex_destroy(pthread_mutex_t *m) {
 }
 
 int pthread_mutex_lock(pthread_mutex_t *m) {
-    (void)m;
+    int on_ap = -1;
+    for (uint32_t spin = 0; __atomic_exchange_n(&m->locked, 1, __ATOMIC_ACQUIRE); spin++) {
+        if (on_ap < 0) on_ap = ba_ap_self();
+        spin_wait(spin, on_ap);
+    }
     return 0;
 }
 
 int pthread_mutex_unlock(pthread_mutex_t *m) {
-    (void)m;
+    __atomic_store_n(&m->locked, 0, __ATOMIC_RELEASE);
     return 0;
 }
 
 int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a) {
-    (void)c;
     (void)a;
+    c->seq = 0;
     return 0;
 }
 
@@ -337,17 +380,20 @@ int pthread_cond_destroy(pthread_cond_t *c) {
 }
 
 int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
-    (void)c;
-    (void)m;
-    return EINVAL; /* never reached: no thread was started to wait for */
+    uint32_t seq = __atomic_load_n(&c->seq, __ATOMIC_ACQUIRE);
+    int on_ap = ba_ap_self();
+    pthread_mutex_unlock(m);
+    for (uint32_t spin = 0; __atomic_load_n(&c->seq, __ATOMIC_ACQUIRE) == seq; spin++)
+        spin_wait(spin, on_ap);
+    return pthread_mutex_lock(m);
 }
 
 int pthread_cond_signal(pthread_cond_t *c) {
-    (void)c;
+    __atomic_add_fetch(&c->seq, 1, __ATOMIC_RELEASE);
     return 0;
 }
 
 int pthread_cond_broadcast(pthread_cond_t *c) {
-    (void)c;
+    __atomic_add_fetch(&c->seq, 1, __ATOMIC_RELEASE);
     return 0;
 }

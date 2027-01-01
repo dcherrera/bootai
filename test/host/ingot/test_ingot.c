@@ -60,18 +60,19 @@ static int feed(void *ctx, void *buf, size_t n, size_t *got) {
     return 0;
 }
 
-static int progress_calls;
+static int progress_calls, g_threads = 1;
+static uint64_t progress_done, progress_total;
 static void on_progress(void *ctx, uint64_t done, uint64_t total) {
     (void)ctx;
-    (void)done;
-    (void)total;
+    progress_done = done;
+    progress_total = total;
     progress_calls++;
 }
 
 static int decode(const uint8_t *ing, uint64_t isize, uint64_t limit, uint8_t *out, uint64_t cap,
                   ba_ingot_result *r) {
     mem_feed m = { ing, isize, 0, limit, 7 };
-    return ba_ingot_decode(feed, &m, on_progress, 0, out, cap, r);
+    return ba_ingot_decode(feed, &m, on_progress, 0, g_threads, out, cap, r);
 }
 
 static void hex(const uint8_t *h, char *s) {
@@ -103,6 +104,15 @@ static void test_fixture(const char *fixture, const char *dir) {
     CHECK(r.size == ssize && !memcmp(out, src, ssize), "decoded bytes differ from gen_tiny's file");
     CHECK(!memcmp(r.sha256, want, 32), "result sha256 is not the source's");
     CHECK(progress_calls > 0, "no progress callback");
+    CHECK(progress_done == ssize && progress_total == ssize, "progress did not end at the size");
+
+    /* Two threads (the file SHA-256 on an output thread, as on an AP): the same bytes */
+    g_threads = 2;
+    memset(out, 0xa5, ssize);
+    rc = decode(ing, isize, UINT64_MAX, out, ssize, &r);
+    CHECK(rc == 0 && !memcmp(out, src, ssize) && !memcmp(r.sha256, want, 32),
+          "two threads: %s", rc ? ba_ingot_strerror(rc) : "other bytes");
+    g_threads = 1;
 
     /* A wrong size (the manifest disagrees with the file) fails */
     rc = decode(ing, isize, UINT64_MAX, out, ssize - 2, &r);

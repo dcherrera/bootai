@@ -3,7 +3,8 @@
  * and model/ingot_decode.c are compiled with BootAI's code flags (-ffreestanding, SSE4.2, no AVX)
  * and linked with efi/ba_mem.c (BootAI's memcpy); this file is plain hosted C. The .ingot is read
  * into memory first and fed in 64 KiB reads, like a download that is ahead of the decoder.
- *   Usage: bench_decode FILE.ingot SIZE SHA256 [REPS]   (SIZE, SHA256: the original file's)
+ *   Usage: bench_decode FILE.ingot SIZE SHA256 [REPS [THREADS]]   (SIZE, SHA256: the original
+ *          file's; THREADS 2: the file SHA-256 on an output thread)
  *   Out:   per rep: seconds, MB/s of the rebuilt file, MB/s of the .ingot; exit 1 on a mismatch
  */
 
@@ -46,7 +47,7 @@ static int hex_is(const unsigned char *d, const char *hex) {
 
 int main(int argc, char **argv) {
     if (argc < 4) {
-        fprintf(stderr, "usage: %s FILE.ingot SIZE SHA256 [REPS]\n", argv[0]);
+        fprintf(stderr, "usage: %s FILE.ingot SIZE SHA256 [REPS [THREADS]]\n", argv[0]);
         return 2;
     }
     FILE *fp = fopen(argv[1], "rb");
@@ -57,13 +58,13 @@ int main(int argc, char **argv) {
     fclose(fp);
     unsigned long long size = strtoull(argv[2], NULL, 10);
     unsigned char *out = malloc(size ? size : 1);
-    int reps = argc > 4 ? atoi(argv[4]) : 1;
+    int reps = argc > 4 ? atoi(argv[4]) : 1, threads = argc > 5 ? atoi(argv[5]) : 1;
     if (!out) return 1;
     for (int r = 0; r < reps; r++) {
         feed f = { in, (size_t)n, 0 };
         ba_ingot_result res;
         double t0 = now();
-        int rc = ba_ingot_decode(feed_read, &f, NULL, NULL, out, size, &res);
+        int rc = ba_ingot_decode(feed_read, &f, NULL, NULL, threads, out, size, &res);
         double t = now() - t0;
         if (rc || !hex_is(res.sha256, argv[3])) {
             fprintf(stderr, "decode %s\n", rc ? ba_ingot_strerror(rc) : "sha256 mismatch");

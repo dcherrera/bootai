@@ -12,6 +12,7 @@
 #include "iwn/iwn.h"
 #include "e1000e/e1000e.h"
 #include "rtl8111/rtl8111.h"
+#include "ba_ap.h"
 #include "efi/ba_entropy.h"
 #include "efi/ssh_server.h"
 
@@ -1454,6 +1455,26 @@ int ba_exec_cmd(const char *line) {
     /* mpinfo — multiprocessor diagnostics */
     if (str_eq(line, "mpinfo")) {
         efi_print_ascii("  Multiprocessor info:\r\n");
+        {   /* our own INIT-SIPI start (the path netload uses), then the firmware protocol */
+            int up = ba_ap_start();
+            uint32_t ids[BA_AP_MAX + 1];
+            int n = ba_ap_ids(ids, BA_AP_MAX + 1);
+            efi_print_ascii("  BootAI APs (own INIT-SIPI): ");
+            char d[4] = { (char)('0' + (up % 10)), 0, 0, 0 };
+            efi_print_ascii(d);
+            efi_print_ascii(up ? " up; APIC ids" : " up (");
+            if (!up) { efi_print_ascii(ba_ap_why()); efi_print_ascii(")"); }
+            for (int i = 0; up && i < n; i++) {
+                char s[8]; int k = 0; uint32_t v = ids[i];
+                s[k++] = ' ';
+                if (v >= 100) s[k++] = (char)('0' + v / 100);
+                if (v >= 10) s[k++] = (char)('0' + v / 10 % 10);
+                s[k++] = (char)('0' + v % 10);
+                s[k] = 0;
+                efi_print_ascii(s);
+            }
+            efi_print_ascii("\r\n");
+        }
         EFI_MP_SERVICES_PROTOCOL *mp = 0;
         EFI_STATUS mps = gBS->LocateProtocol(&gEfiMpServicesProtocolGuid, 0, (void **)&mp);
         if (mps != EFI_SUCCESS || !mp) {

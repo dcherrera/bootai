@@ -2,7 +2,8 @@
  * ingot_decode.c — ba_ingot_decode: Ingot's stream decoder into one memory buffer. Tensors are
  * placed at their offset as soon as they are decoded (write_at) and read back from the buffer
  * when a later tensor needs them (lent in place: read_view), so Ingot holds little beyond the
- * buffer itself.
+ * buffer itself. Progress is reported from write_at, which runs on the decoding core even when
+ * Ingot's output thread (SHA-256) runs on another.
  */
 
 #include <string.h>
@@ -14,6 +15,7 @@
 typedef struct {
     uint8_t *out;
     uint64_t cap;
+    uint64_t written;
     ba_ingot_progress_fn progress;
     void *progress_ctx;
 } dec_ctx;
@@ -26,6 +28,8 @@ static int write_at(void *ctx, uint64_t at, const void *buf, size_t n) {
     dec_ctx *d = ctx;
     if (!in_range(d, at, n)) return -INGOT_EFORMAT;
     memcpy(d->out + at, buf, n);
+    d->written += n;
+    if (d->progress) d->progress(d->progress_ctx, d->written, d->cap);
     return 0;
 }
 
@@ -51,21 +55,15 @@ static int observe(void *ctx, const void *buf, size_t n) {
     return 0;
 }
 
-static void progress(void *ctx, uint64_t done, uint64_t total) {
-    dec_ctx *d = ctx;
-    if (d->progress) d->progress(d->progress_ctx, done, total);
-}
-
 int ba_ingot_decode(ba_ingot_read_fn read, void *read_ctx, ba_ingot_progress_fn prog,
-                    void *progress_ctx, uint8_t *out, uint64_t cap, ba_ingot_result *res) {
+                    void *progress_ctx, int threads, uint8_t *out, uint64_t cap,
+                    ba_ingot_result *res) {
     ingot_input *in = 0;
     int rc = ingot_input_open_callback(read, read_ctx, &in);
     if (rc) return rc;
-    dec_ctx d = { out, cap, prog, progress_ctx };
+    dec_ctx d = { out, cap, 0, prog, progress_ctx };
     ingot_stream_options opt = { 0 };
-    opt.threads = 1;
-    opt.progress = progress;
-    opt.progress_ctx = &d;
+    opt.threads = threads > 1 ? threads : 1;
     opt.read_back = read_back;
     opt.read_back_ctx = &d;
     opt.write_at = write_at;
