@@ -1,0 +1,15 @@
+// fixture.kas: the Phase 4 test kernel (nv_kernel.c), now from source. 16 CTAs x 128 threads;
+// thread i of the grid writes pattern ^ i to out[i].
+.kernel fixture
+.block 128
+.param u64 out          // c0[0x0]: out (a VA below 4 GB: the store takes its low word)
+.param u32 pattern      // c0[0x8]
+mov b32 $r0 $tidx                   // thread in the CTA
+mov b32 $r1 $ctaidx                 // CTA in the grid
+mov b32 $r2 c0[out]
+mov b32 $r4 c0[pattern]
+add b32 $r0 (shl $r1 0x7) $r0       // i = ctaid * 128 + tid
+add b32 $r2 (shl $r0 0x2) $r2       // &out[i]
+xor b32 $r4 $r4 $r0                 // pattern ^ i
+st b32 wb g[$r2] $r4                // out[i] = pattern ^ i
+exit

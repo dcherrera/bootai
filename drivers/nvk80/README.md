@@ -19,6 +19,15 @@ falcon assembler (C, no envytools). No NVIDIA firmware is used.
     make nvk80-fuc         assemble fuc/ into build/nvk80/fuc/*.fuc3.h
     make test-nvk80-fuc    byte-identical to nouveau's generated headers
 
+Kernels (Phase 5): nothing NVIDIA in the chain. `kernels/*.kas` are GK110 assembly in envytools'
+syntax; `tools/kepas*` is our assembler (C; forms transcribed from envytools' GK110 tables, MIT). It
+inserts the sched words and writes our kernel binary format, NVKB (`nvkb.h`: code, registers, shared
+and local memory, CTA shape, parameters into cb0, constants).
+
+    make nvk80-kepas       build/nvk80/kepas; kernels/X.kas -> build/nvk80/kern/X.h (the NVKB image)
+    make test-nvk80-kepas  the corpus word-for-word against envyas's, each form red-proven, the fixture
+    tools/nvk80/kepas_check.sh ENVYAS   re-run the envyas comparison (an envytools build, not in the repo)
+
 Bring-up on a die (in this order; each prints what it read back):
 
     gpu map N ADDR         BAR0 (the firmware leaves it unassigned)

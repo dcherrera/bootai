@@ -85,7 +85,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-check-relocs nvk80-fuc nvk80-nvinit test-nvk80-fuc test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-gpu
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-check-relocs nvk80-fuc nvk80-nvinit test-nvk80-fuc nvk80-kepas test-nvk80-kepas test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-gpu
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -339,6 +339,26 @@ build/nvk80/fuc/%.s: drivers/nvk80/fuc/%.fuc3 $(wildcard drivers/nvk80/fuc/*.fuc
 build/nvk80/fuc/%.fuc3.h: build/nvk80/fuc/%.s $(FUCASM)
 	$(FUCASM) -o $@ $<
 nvk80-fuc: $(NVK80_FUC)
+
+# drivers/nvk80 kernels: our GK110 assembler (kepas) builds them from drivers/nvk80/kernels/*.kas
+# into NVKB images (drivers/nvk80/nvkb.h) the driver compiles in. Nothing NVIDIA in the chain.
+KEPAS = build/nvk80/kepas
+KEPAS_SRC = drivers/nvk80/tools/kepas.c drivers/nvk80/tools/kepas_isa.c
+$(KEPAS): $(KEPAS_SRC) drivers/nvk80/tools/kepas.h drivers/nvk80/nvkb.h
+	mkdir -p build/nvk80
+	cc -std=c11 -Wall -Wextra -Werror -O1 -o $@ $(KEPAS_SRC)
+build/nvk80/kern/%.h: drivers/nvk80/kernels/%.kas $(KEPAS)
+	mkdir -p build/nvk80/kern
+	$(KEPAS) -o $@ $<
+nvk80-kepas: $(KEPAS)
+
+# kepas vs envyas on the corpus (tests/ref), each form red-proven, the Phase 4 fixture from source
+test-nvk80-kepas: $(KEPAS_SRC) drivers/nvk80/tools/kepas.h drivers/nvk80/nvkb.h drivers/nvk80/tests/test_kepas.c \
+                  drivers/nvk80/tests/ref/kepas_corpus.kas drivers/nvk80/tests/ref/kepas_corpus.envyas \
+                  drivers/nvk80/kernels/fixture.kas
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -DKEPAS_NO_MAIN -o build/test/test_nvk80_kepas drivers/nvk80/tests/test_kepas.c $(KEPAS_SRC)
+	./build/test/test_nvk80_kepas
 
 # drivers/nvk80 (K80 Phase 0 probe) against a fake board: bridges, two GK210 dies, PROM
 NVK80_TEST_SRC = drivers/nvk80/tests/test_nv.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c $(NVK80_SRC)
