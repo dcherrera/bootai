@@ -2,6 +2,7 @@
 
 > The *why* and every design decision. The *how* is `bootai_ssh_plan.md`.
 > Status: **SPEC, not started** (David, 2026-10-28).
+> Under network boot (bank-3), `bootai_netboot_spec.md` §6.2 changes host-key and `authorized_keys` storage, push, `reload --install` and the handoff.
 
 ## 1. Goal
 
