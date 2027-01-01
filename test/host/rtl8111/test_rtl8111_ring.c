@@ -325,12 +325,14 @@ static void test_status_and_reset(void) {
     int resets_after = 0;
     for (int i = 0; i < chip.n_events; i++) resets_after += chip.events[i] == EV_RESET_WRITTEN;
     CHECK(resets_after == resets_before + 1, "reset: chip reset once more");
-    /* probe never idles RX; the reset must: idle (stop) first, then the chip reset */
-    int last_reset = -1;
+    /* the reset idles RX (stop) first, then resets the chip */
+    int last_reset = -1, prev_reset = -1;
     for (int i = 0; i < chip.n_events; i++)
-        if (chip.events[i] == EV_RESET_WRITTEN) last_reset = i;
-    int idle = fake_event_index(&chip, EV_RX_IDLE);
-    CHECK(idle > fake_event_index(&chip, EV_RESET_WRITTEN) && idle < last_reset,
+        if (chip.events[i] == EV_RESET_WRITTEN) { prev_reset = last_reset; last_reset = i; }
+    int idle = -1;
+    for (int i = prev_reset + 1; i < last_reset; i++)
+        if (chip.events[i] == EV_RX_IDLE) idle = i;
+    CHECK(prev_reset >= 0 && idle > prev_reset && idle < last_reset,
           "reset: RX idled (stop) before the chip reset");
     CHECK(g_rtl8111.rings_up && g_rtl8111.rx.cur == 0 && g_rtl8111.rx.descs == rx_before,
           "reset: same rings, back at slot 0");

@@ -9,9 +9,10 @@
 
 #include "../../../rtl8111/rtl8111_internal.h"
 
-#define FAKE_MAX_EVENTS 64
+#define FAKE_MAX_EVENTS 256
 
-enum fake_event { EV_DECODE_ON = 1, EV_BUSMASTER_ON, EV_RESET_WRITTEN, EV_IMR_WRITTEN, EV_RX_IDLE };
+enum fake_event { EV_DECODE_ON = 1, EV_BUSMASTER_ON, EV_RESET_WRITTEN, EV_IMR_WRITTEN, EV_RX_IDLE,
+                  EV_BUSMASTER_OFF, EV_ENGINE_ON, EV_GATE_ON };
 
 typedef struct {
     EFI_PCI_IO_PROTOCOL proto;     /* first: the driver sees this */

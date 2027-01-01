@@ -45,3 +45,6 @@ void rtl8111_dump_cmd(void);
 /* Phase 4: re-init on the same rings (0 = up) + REPL command */
 int  rtl8111_reinit(void);
 void rtl8111_reset_cmd(void);
+
+/* Before ResetSystem: stop, reset, interrupts and bus master off (no-op without a NIC) */
+void rtl8111_shutdown(void);

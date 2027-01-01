@@ -307,13 +307,39 @@ static EFI_STATUS rtl8111_attach(EFI_PCI_IO_PROTOCOL *pci_io, uint16_t device_id
         return EFI_UNSUPPORTED;
     }
 
-    /* Decode on, reset, THEN bus master: a legacy PXE ROM may have left the
-     * chip with live rings; the reset stops its DMA first. */
+    /* Decode on, idle + reset, THEN bus master: a legacy PXE ROM, iPXE or a
+     * BootAI before a warm reset may have left the chip with live rings; it
+     * is stopped and reset before we let it master the bus. */
     uint64_t decode = d->bar_is_io ? RTL_PCI_ATTR_IO : RTL_PCI_ATTR_MEMORY;
     if (pci_io->Attributes(pci_io, 2 /* Enable */, decode, 0) != EFI_SUCCESS) {
         efi_print_ascii("  rtl8111: failed to enable PCI decode\r\n");
         return EFI_DEVICE_ERROR;
     }
+
+    /* TxConfig's revision bits read the same before a reset: know the chip
+     * first, so the stop follows its rules and an unknown chip is left alone */
+    d->txcfg = rtl_rd32(RTL_TXCFG);
+    if (rtl8111_chip_lookup(d->txcfg, &d->chip) != 0) {
+        efi_print_ascii("  rtl8111: unsupported chip, TxConfig 0x");
+        rtl_print_hex(d->txcfg, 8);
+        efi_print_ascii("\r\n");
+        return EFI_UNSUPPORTED;
+    }
+
+    /* What the last owner left (in /api/log): engines, filter, rings */
+    efi_print_ascii("  rtl8111: found CMD 0x");
+    rtl_print_hex(rtl_rd8(RTL_CMD), 2);
+    efi_print_ascii(" RXCFG 0x");
+    rtl_print_hex(rtl_rd32(RTL_RXCFG), 8);
+    efi_print_ascii(" ISR 0x");
+    rtl_print_hex(rtl_rd16(RTL_ISR), 4);
+    efi_print_ascii(" RX ring 0x");
+    rtl_print_hex(rtl_rd32(RTL_RXDESC_LO), 8);
+    efi_print_ascii(" TX ring 0x");
+    rtl_print_hex(rtl_rd32(RTL_TXDESC_LO), 8);
+    efi_print_ascii("\r\n");
+
+    rtl8111_stop();
     if (rtl8111_reset() != 0) {
         efi_print_ascii("  rtl8111: reset never completed\r\n");
         return EFI_DEVICE_ERROR;
@@ -323,14 +349,6 @@ static EFI_STATUS rtl8111_attach(EFI_PCI_IO_PROTOCOL *pci_io, uint16_t device_id
     if (pci_io->Attributes(pci_io, 2, RTL_PCI_ATTR_BUS_MASTER, 0) != EFI_SUCCESS) {
         efi_print_ascii("  rtl8111: failed to enable bus master\r\n");
         return EFI_DEVICE_ERROR;
-    }
-
-    d->txcfg = rtl_rd32(RTL_TXCFG);
-    if (rtl8111_chip_lookup(d->txcfg, &d->chip) != 0) {
-        efi_print_ascii("  rtl8111: unsupported chip, TxConfig 0x");
-        rtl_print_hex(d->txcfg, 8);
-        efi_print_ascii("\r\n");
-        return EFI_UNSUPPORTED;
     }
 
     int zero = 1, ones = 1;
@@ -449,4 +467,16 @@ int rtl8111_reinit(void) {
     }
     rtl8111_wait_link();
     return 0;
+}
+
+/* Before ResetSystem: no DMA into memory the next boot owns. RX idle, engines
+ * stopped, chip reset (rings and filter gone), interrupts off, bus master off. */
+void rtl8111_shutdown(void) {
+    if (!g_rtl8111_found)
+        return;
+    rtl8111_stop();
+    rtl8111_reset();
+    rtl_wr16(RTL_IMR, 0);
+    rtl_wr16(RTL_ISR, 0xFFFF);
+    g_rtl8111.pci_io->Attributes(g_rtl8111.pci_io, 3 /* Disable */, RTL_PCI_ATTR_BUS_MASTER, 0);
 }

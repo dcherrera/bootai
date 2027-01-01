@@ -87,8 +87,21 @@ void ns_get_mac(uint8_t *mac) {
 
 /* ---- Raw frame send ---- */
 
+#ifdef BA_NET_FAULT_DROP_TX
+/* Test builds only (make NET_FAULT_DROP_TX=N): the first N frames of the boot
+ * are lost, like a peer port that does not forward yet after a link reset. */
+static int g_fault_dropped;
+#endif
+
 void ns_raw_send(const uint8_t *dst_mac, uint16_t ethertype,
                  const uint8_t *payload, int len) {
+#ifdef BA_NET_FAULT_DROP_TX
+    if (g_fault_dropped < BA_NET_FAULT_DROP_TX) {
+        if (g_fault_dropped++ == 0)
+            efi_print_ascii("  ns: TEST BUILD drops the first TX frames (NET_FAULT_DROP_TX)\r\n");
+        return;
+    }
+#endif
     if (g_ns.driver == NS_DRIVER_E1000E)
         e1000e_snp_direct_tx(dst_mac, ethertype, payload, len);
     else if (g_ns.driver == NS_DRIVER_RTL8111)

@@ -798,6 +798,7 @@ static void ssh_idle(void) {
 void efi_shutdown(void) {
     efi_print_ascii("  Shutting down...\r\n");
     efi_log_flush();
+    rtl8111_shutdown();   /* no NIC DMA across the reset */
     gST->RuntimeServices->ResetSystem(EfiResetShutdown, EFI_SUCCESS, 0, 0);
     for (;;) __asm__ volatile("hlt");
 }
@@ -805,6 +806,7 @@ void efi_shutdown(void) {
 void efi_reboot(void) {
     efi_print_ascii("  Rebooting...\r\n");
     efi_log_flush();
+    rtl8111_shutdown();   /* no NIC DMA across the reset */
     gST->RuntimeServices->ResetSystem(EfiResetWarm, EFI_SUCCESS, 0, 0);
     /* Should not return — halt if it does */
     for (;;) __asm__ volatile("hlt");

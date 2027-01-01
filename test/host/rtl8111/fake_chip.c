@@ -174,6 +174,8 @@ static void reg_write(fake_chip *c, uint64_t off, int n, const void *buf) {
     if (off == RTL_CMD && (c->regs[RTL_CMD] & RTL_CMD_STOPREQ))
         put32(&c->regs[RTL_TXCFG], get32(&c->regs[RTL_TXCFG]) | RTL_TXCFG_QUEUE_EMPTY);
     if (off == RTL_CMD && (c->regs[RTL_CMD] & RTL_CMD_RESET)) log_event(c, EV_RESET_WRITTEN);
+    if (off == RTL_CMD && (c->regs[RTL_CMD] & (RTL_CMD_TX_EN | RTL_CMD_RX_EN))) log_event(c, EV_ENGINE_ON);
+    if (off == RTL_MISC && n == 4 && (get32(&c->regs[RTL_MISC]) & RTL_MISC_RXDV_GATE)) log_event(c, EV_GATE_ON);
     if (off == RTL_IMR) log_event(c, EV_IMR_WRITTEN);
 }
 
@@ -234,6 +236,7 @@ static EFI_STATUS EFIAPI attributes(EFI_PCI_IO_PROTOCOL *p, uint32_t op, uint64_
         if (attrs & 0x0300) log_event(c, EV_DECODE_ON);
         if (attrs & 0x0400) log_event(c, EV_BUSMASTER_ON);
     }
+    if (op == 3 && (attrs & 0x0400)) log_event(c, EV_BUSMASTER_OFF);
     return EFI_SUCCESS;
 }
 

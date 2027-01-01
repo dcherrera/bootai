@@ -174,6 +174,74 @@ static void test_probe_second_nic(void) {
     CHECK(chip_a.reg_accesses == 0, "owned first NIC untouched");
 }
 
+/* A NIC left running by its last owner (boot ROM, iPXE, a BootAI before a warm
+ * reset): its state is printed, RX idled (8168G: DMA gated) and the engines
+ * stopped before the chip reset, and all of that before bus master. */
+static void test_probe_dirty(uint32_t txcfg, int gated) {
+    fake_init(&chip_a, 0x10EC, 0x8168, txcfg, MAC_8168);
+    chip_a.regs[RTL_CMD] = RTL_CMD_TX_EN | RTL_CMD_RX_EN;
+    uint32_t rxcfg = 0x0000E70Eu, ring = 0x0009A000u, misc = 0x00000401u;
+    memcpy(&chip_a.regs[RTL_RXCFG], &rxcfg, 4);
+    memcpy(&chip_a.regs[RTL_RXDESC_LO], &ring, 4);
+    if (gated) memcpy(&chip_a.regs[RTL_MISC], &misc, 4);   /* a last owner opened the gate */
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS, "dirty NIC probes");
+    CHECK(strstr(fake_console(), "found CMD 0x0c RXCFG 0x0000e70e ISR 0x0000 RX ring 0x0009a000") != NULL,
+          "last owner's state printed");
+    int idle = fake_event_index(&chip_a, EV_RX_IDLE);
+    int rst = fake_event_index(&chip_a, EV_RESET_WRITTEN);
+    int bm = fake_event_index(&chip_a, EV_BUSMASTER_ON);
+    CHECK(idle >= 0 && idle < rst && rst < bm, "dirty NIC: RX idle, then reset, then bus master");
+    int stopreq = 0;
+    for (int i = 0; i < rst; i++) stopreq |= chip_a.events[i] == EV_ENGINE_ON;
+    CHECK(stopreq, "dirty NIC: stop request (engines as found) before the reset");
+    int gate = fake_event_index(&chip_a, EV_GATE_ON);
+    if (gated) CHECK(gate >= 0 && gate < rst, "8168G: RX DMA gated before the reset");
+    else CHECK(gate < 0, "E-VL: MISC gate untouched");
+}
+
+/* A clean NIC: the stop must not turn the engines on before the reset */
+static void test_probe_clean_no_engines(void) {
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168G, MAC_8168);
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS, "clean 8168G probes");
+    int on = fake_event_index(&chip_a, EV_ENGINE_ON);
+    int rst = fake_event_index(&chip_a, EV_RESET_WRITTEN);
+    CHECK(rst >= 0 && on > rst, "clean NIC: engines first turned on after the reset");
+
+    fake_init(&chip_a, 0x10EC, 0x8168, 0x54000000u, MAC_8168);
+    CHECK(probe_one(&chip_a) != EFI_SUCCESS && fake_event_index(&chip_a, EV_RESET_WRITTEN) < 0,
+          "unknown chip: refused before any reset");
+}
+
+/* Before ResetSystem: stopped, reset, IMR 0, bus master off; a no-op with no NIC */
+static void test_shutdown(void) {
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168G, MAC_8168);
+    chip_a.regs[RTL_PHYSTAT] = RTL_PHYSTAT_LINK | RTL_PHYSTAT_FDX | RTL_PHYSTAT_1000;
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS && g_rtl8111.rings_up, "8168G up");
+    int n0 = chip_a.n_events;
+    rtl8111_shutdown();
+    int idle = -1, gate = -1, rst = -1, bm_off = -1;
+    for (int i = n0; i < chip_a.n_events; i++) {
+        if (chip_a.events[i] == EV_RX_IDLE && idle < 0) idle = i;
+        if (chip_a.events[i] == EV_GATE_ON && gate < 0) gate = i;
+        if (chip_a.events[i] == EV_RESET_WRITTEN && rst < 0) rst = i;
+        if (chip_a.events[i] == EV_BUSMASTER_OFF) bm_off = i;
+    }
+    CHECK(idle >= 0 && gate > idle && rst > gate && bm_off > rst,
+          "shutdown: RX idle, DMA gated, reset, then bus master off");
+    uint16_t imr;
+    memcpy(&imr, &chip_a.regs[RTL_IMR], 2);
+    CHECK(imr == 0 && !(chip_a.regs[RTL_CMD] & (RTL_CMD_TX_EN | RTL_CMD_RX_EN)) && !g_rtl8111.rings_up,
+          "shutdown: engines off, IMR 0, rings down");
+    uint8_t f[64] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    CHECK(fake_rx_inject(&chip_a, f, 64, 0, 1) != 0, "shutdown: no frame lands");
+
+    memset(&g_rtl8111, 0, sizeof(g_rtl8111));
+    g_rtl8111_found = 0;
+    int before = chip_a.reg_accesses;
+    rtl8111_shutdown();
+    CHECK(chip_a.reg_accesses == before, "shutdown without a NIC touches nothing");
+}
+
 int main(void) {
     test_chip_lookup();
     test_pick_bar();
@@ -183,6 +251,10 @@ int main(void) {
     test_probe_io_only();
     test_probe_refusals();
     test_probe_second_nic();
+    test_probe_dirty(TXCFG_8168, 0);
+    test_probe_dirty(TXCFG_8168G, 1);
+    test_probe_clean_no_engines();
+    test_shutdown();
     ring_tests();
     printf("rtl8111 host tests: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

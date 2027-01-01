@@ -127,13 +127,18 @@ int rtl8111_rings_start(void) {
     return 0;
 }
 
-/* ---- Stop: idle RX first so no frame lands in a buffer being reused ---- */
+/* ---- Stop: idle RX first so no frame lands in a buffer being reused.
+ * Also used at probe on a chip someone else left running: the stop request
+ * keeps TX/RX as found (never turns on an engine that was off). ---- */
 
 void rtl8111_stop(void) {
     rtl8111_dev *d = &g_rtl8111;
     rtl_wr32(RTL_RXCFG, rtl_rd32(RTL_RXCFG) & ~RTL_RXCFG_ACCEPT_MASK);
+    if (d->chip.rxdv_gated)   /* 8168G: gate RX DMA before stopping (rings_start opens it) */
+        rtl_wr32(RTL_MISC, rtl_rd32(RTL_MISC) | RTL_MISC_RXDV_GATE);
     if (d->chip.gig) {
-        rtl_wr8(RTL_CMD, RTL_CMD_STOPREQ | RTL_CMD_TX_EN | RTL_CMD_RX_EN);
+        uint8_t on = rtl_rd8(RTL_CMD) & (RTL_CMD_TX_EN | RTL_CMD_RX_EN);
+        rtl_wr8(RTL_CMD, RTL_CMD_STOPREQ | on);
         for (int i = 0; i < 1000; i++) {
             if (rtl_rd32(RTL_TXCFG) & RTL_TXCFG_QUEUE_EMPTY)
                 break;
