@@ -148,6 +148,12 @@ if [[ $mode == load && $ok == 1 ]]; then
     rc=$?
     cat "$OUT/load.txt"
     (( rc == 0 )) || { echo "FAIL ($mode): httpload exit $rc"; ok=0; }
+    if [[ $API == open ]]; then
+        # the management API still answers after the load (its output comes back through the log buffer)
+        m=$(curl -s --max-time 15 -d '{"cmd":"meminfo"}' "http://127.0.0.1:$HPORT/api/cmd")
+        echo "  after the load, POST /api/cmd meminfo -> $(echo "$m" | cut -c1-100)"
+        [[ $m == *'"ok":true'* && $m != *'"output":""'* ]] || { echo "FAIL ($mode): /api/cmd answers empty after the load"; ok=0; }
+    fi
 fi
 if (( pid > 0 )); then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
 exec 3>&-

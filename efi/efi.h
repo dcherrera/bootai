@@ -817,7 +817,6 @@ extern EFI_HANDLE gImageHandle;
 /* Console */
 void efi_print(const CHAR16 *str);
 void efi_print_ascii(const char *str);
-void efi_log_ascii(const char *str);   /* log buffer only, not the screen */
 void efi_print_line(const char *str);
 void efi_clear_screen(void);
 

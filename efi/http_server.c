@@ -310,22 +310,6 @@ static int http_request_ready(const char *buf, int len) {
     return len - (hdr_end + 4) >= req.content_length || len >= HTTP_REQ_BUF_SIZE - 1;
 }
 
-/* The request line, into the log only: printing to the screen per request
- * costs tens of ms on a real console (the first byte waited on it) */
-static void http_log_request(const http_request *req) {
-    char line[96];
-    int n = 0;
-    line[n++] = ' ';
-    line[n++] = ' ';
-    for (int i = 0; i < req->method_len && i < 8; i++) line[n++] = req->method[i];
-    line[n++] = ' ';
-    for (int i = 0; i < req->path_len && i < 64; i++) line[n++] = req->path[i];
-    line[n++] = '\r';
-    line[n++] = '\n';
-    line[n] = '\0';
-    efi_log_ascii(line);
-}
-
 static void http_handle(tcp4_conn_t *client, char *buf, int len) {
     buf[len] = '\0';
     http_request req;
@@ -333,7 +317,9 @@ static void http_handle(tcp4_conn_t *client, char *buf, int len) {
     int parsed = http_parse_request(buf, len, &req);
     int is_cmd = parsed && req.path_len == 8 && http_strncmp(req.path, "/api/cmd", 8) == 0;
     if (is_cmd) g_cmd_running = 1;
-    if (parsed) http_log_request(&req);
+    /* No line per request: on a real console the print held the first byte
+     * ~43 ms, and in the log buffer a soak fills its 128 KB (then /api/cmd,
+     * which reads its output back from there, answers empty) */
 
     if (parsed && req.path_len == 11 && http_strncmp(req.path, "/api/update", 11) == 0) {
         mgmt_handle_update(client, req.auth_header, req.auth_header_len,

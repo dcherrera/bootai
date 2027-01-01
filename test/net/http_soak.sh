@@ -10,6 +10,7 @@
 #               /api/log) for SECONDS/2: every request a whole 200
 #   stream:     if a model is loaded, a /v1 stream runs while 2 clients hit /health: all 200, and
 #               done before the stream ends (skipped with a note when no model is loaded)
+#   api:        after all that, POST /api/cmd still answers with output
 # Needs a build with DEBUG_REMOTE=1 (the management API without a token) and serve=PORT.
 set -u
 host=${1:?usage: $0 HOST [PORT] [SECONDS]}
@@ -59,5 +60,13 @@ if [[ $models == *'"id":"bootai-'* ]]; then
 else
     echo "== stream: skipped, no model loaded ($models)"
 fi
+# the management API still answers (its output comes back through the log buffer, which a soak must not fill)
+api() {
+    local m
+    m=$(curl -s --max-time 15 -d '{"cmd":"meminfo"}' "http://$host:$port/api/cmd")
+    echo "  POST /api/cmd meminfo -> $(echo "$m" | cut -c1-100)"
+    [[ $m == *'"ok":true'* && $m != *'"output":""'* ]]
+}
+step "/api/cmd after the soak" api
 (( ok )) && { echo "PASS: http soak ($host:$port)"; exit 0; }
 exit 1
