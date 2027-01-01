@@ -8,6 +8,7 @@
  * "GET PATH HTTP/1.0" until REQUESTS are done. With -d, new requests stop after SECONDS
  * (REQUESTS, default then 2M, is the cap). IDLE extra sockets connect first and
  * send nothing (a slow client); the load must still get through beside them.
+ * Idle socket i connects to PORT + (CONNS + i) % NPORTS, past the load's own ports.
  * Counts every request that does not come back as a whole 200: refused (RST to the SYN),
  * reset (RST or EOF before a status line), timeout, bad status, short body.
  * Prints first byte and total latency (p50/p99/max, ms, from the connect).
@@ -150,8 +151,10 @@ int main(int argc, char **argv) {
     /* slow clients: connected, never send */
     int idle_fd[MAX_CONNS];
     for (int i = 0; i < idle; i++) {
+        struct sockaddr_in a = g_addr;
+        a.sin_port = htons((uint16_t)(ntohs(g_addr.sin_port) + (conns + i) % g_nports));
         idle_fd[i] = socket(AF_INET, SOCK_STREAM, 0);
-        if (idle_fd[i] < 0 || connect(idle_fd[i], (struct sockaddr *)&g_addr, sizeof g_addr) != 0) {
+        if (idle_fd[i] < 0 || connect(idle_fd[i], (struct sockaddr *)&a, sizeof a) != 0) {
             fprintf(stderr, "idle connect %d failed: %s\n", i, strerror(errno));
             return 1;
         }

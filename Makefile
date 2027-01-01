@@ -333,7 +333,7 @@ build/test/httpload: test/net/httpload.c
 test-qemu-load: all_bootai.efi build/test/httpload
 	test/qemu/rtl8139_boot.sh load
 	NIC=e1000e test/qemu/rtl8139_boot.sh load
-	LOAD="-c 6 -P 6 -i 2 -n 3000 -p /health" test/qemu/rtl8139_boot.sh load
+	LOAD="-c 6 -P 8 -i 2 -n 3000 -p /health" test/qemu/rtl8139_boot.sh load
 # weights over HTTP end to end (needs MODEL_DIR with model.btw + vocab.btv, see the script)
 test-qemu-netload: all_bootai.efi
 	test/netboot/qemu_netload.sh ok
