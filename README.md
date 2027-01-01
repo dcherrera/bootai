@@ -20,6 +20,8 @@ Plug in a USB drive, power on, and you get a REPL with a language model running 
 
 - **Network discovery** — advertises `bootai.local` via a real mDNS responder (started by `serve`)
 
+- **Remote development over SSH** — its own SSH-2 server (ML-KEM-768 + X25519 hybrid kex, Ed25519 keys only): run commands, forward `/v1` with `ssh -L`, and push + hot-reload a new build with no reboot (`tools/dev_push.sh`)
+
 - **Install to disk** — standalone bootable install, with DUET legacy-BIOS support
 
 ### Not yet implemented
