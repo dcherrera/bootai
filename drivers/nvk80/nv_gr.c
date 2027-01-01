@@ -1,12 +1,13 @@
 /*
  * nv_gr.c — a graphics/compute context made by our FECS, and the compute class running on it
  *
- *   gpu gr N ctx        ctxctl (our gk110 FECS/GPCCS microcode), then a channel made current on
- *                       FECS (HUB_SET_CHAN) and unloaded (a faked context switch with no next
- *                       channel), so FECS saves the engine's state into the channel's context
- *                       buffer: the image every later GR channel starts from
- *   gpu gr N compute    that context bound to a channel on GR's runlist: KEPLER_COMPUTE_B
- *                       (0xa1c0) SET_REPORT_SEMAPHORE writes a value into VRAM, read back
+ *   gpu gr N ctx        the golden context: PGRAPH reset, GR init (nv_grinit.c), ctxctl (our gk110
+ *                       FECS/GPCCS microcode), a channel made current on FECS (HUB_SET_CHAN), grctx
+ *                       main written into the engine, then unloaded (a faked context switch with no
+ *                       next channel), so FECS saves the engine into our buffer; then a compute
+ *                       channel whose context is a copy of it with its own MMIO list
+ *   gpu gr N compute    that channel on GR's runlist: KEPLER_COMPUTE_B (0xa1c0) inline-to-memory
+ *                       and SET_REPORT_SEMAPHORE write values into VRAM, read back
  *
  * The host side of nouveau's internal-microcode path (engine/gr/ctxgf100.c gf100_grctx_generate,
  * MIT): FE power forced on and back to auto, SCC RAM init, context pointer at instance + 0x210
@@ -40,6 +41,7 @@
 
 #define FE_PWR_MODE    0x404170
 #define SCC_RAM_INIT   0x40802c
+#define FECS_RED_SWITCH 0x409614
 #define FECS_SCRATCH0  0x409800
 #define FECS_SCRATCH0_CLR 0x409840
 #define FECS_FIFO_DATA 0x409500
@@ -50,42 +52,14 @@
 #define CB_RESERVED    0x80000u   /* nouveau's room for the global context buffers before the image */
 #define SUBC_COMPUTE   1
 #define COMPUTE_CLASS  0xa1c0u
+#define GOLDEN_CHID    3
+#define COMPUTE_CHID   4
 
 static nv_grctx g_grctx[NV_MAX_GPUS];
 
 nv_grctx *nv_grctx_of(const nv_gpu *g) { return &g_grctx[g - g_nv.gpu]; }
 
-/* the tail of nouveau's gf100_gr_init: PGRAPH enabled, interrupts and exceptions reported */
-static const uint32_t GR_ENABLE[][2] = {
-    { 0x400500, 0x00010001 }, { 0x400100, 0xffffffff }, { 0x40013c, 0xffffffff }, { 0x400124, 0x00000002 },
-    { 0x404000, 0xc0000000 }, { 0x404600, 0xc0000000 }, { 0x408030, 0xc0000000 }, { 0x406018, 0xc0000000 },
-    { 0x404490, 0xc0000000 }, { 0x405840, 0xc0000000 }, { 0x405844, 0x00ffffff }, { 0x400108, 0xffffffff },
-    { 0x400138, 0xffffffff }, { 0x400118, 0xffffffff }, { 0x400130, 0xffffffff },
-};
-#define GR_ENABLE_N (sizeof(GR_ENABLE) / sizeof(GR_ENABLE[0]))
-
-/* nouveau gf100_gr_init_gpc_mmu + init_num_active_ltcs: the GPC MMU told what the FB MMU uses */
-static int gpc_mmu(const nv_gpu *g, nv_grctx *r) {
-    if (!r->mmu_wr) {
-        r->mmu_wr = nv_vram_alloc(g, 0x20000, 0x1000);   /* nouveau: 1 << big-page shift each */
-        r->mmu_rd = nv_vram_alloc(g, 0x20000, 0x1000);
-        if (!r->mmu_wr || !r->mmu_rd) return -1;
-    }
-    uint32_t ltcs = nv_rd32(g, 0x100800);
-    if (nv_pri_err(ltcs)) return -1;
-    return nv_wr32(g, 0x418880, nv_rd32(g, NV_MMU_CTRL) & 1u) || nv_wr32(g, 0x4188a4, 0x03000000) ||
-           nv_wr32(g, 0x418888, 0) || nv_wr32(g, 0x41888c, 0) || nv_wr32(g, 0x418890, 0) ||
-           nv_wr32(g, 0x418894, 0) || nv_wr32(g, 0x4188b4, (uint32_t)(r->mmu_wr >> 8)) ||
-           nv_wr32(g, 0x4188b8, (uint32_t)(r->mmu_rd >> 8)) || nv_wr32(g, 0x4188ac, ltcs) ? -1 : 0;
-}
-
-int nv_gr_reg(uint32_t off) {
-    if (off == FE_PWR_MODE || off == SCC_RAM_INIT) return 1;
-    if ((off >= 0x418880 && off <= 0x418894) || (off >= 0x4188a4 && off <= 0x4188b8)) return 1;
-    for (uint32_t i = 0; i < GR_ENABLE_N; i++)
-        if (GR_ENABLE[i][0] == off) return 1;
-    return 0;
-}
+int nv_gr_reg(uint32_t off) { return nv_grinit_reg(off); }
 
 static int wait_set(const nv_gpu *g, uint32_t off, uint32_t bit, uint32_t us) {
     for (uint32_t t = 0; t < us; t += 10) {
@@ -102,7 +76,28 @@ static int fecs_cmd(const nv_gpu *g, uint32_t cmd, uint32_t data) {
     return wait_set(g, FECS_SCRATCH0, 0x80000000u, 2000000) ? -2 : 0;
 }
 
-/* The context image, saved by FECS from the engine as ctxctl left it. r->stage says how far it got. */
+/* gf100_grctx_generate's start: FE power forced on, FECS's units reset (gf100_gr_fecs_reset),
+ * FE power back to auto, SCC RAM init */
+static int fe_reset(const nv_gpu *g) {
+    if (nv_wr32(g, FE_PWR_MODE, 0x12) || nv_poll(g, FE_PWR_MODE, 0x10, 0, 2000000, 0) ||
+        nv_wr32(g, FECS_RED_SWITCH, 0x70)) return -1;
+    nv_stall_us(10);
+    if (nv_wr32(g, FECS_RED_SWITCH, nv_rd32(g, FECS_RED_SWITCH) | 0x700u)) return -1;
+    nv_stall_us(10);
+    (void)nv_rd32(g, FECS_RED_SWITCH);
+    return nv_wr32(g, FE_PWR_MODE, 0x10) || nv_poll(g, FE_PWR_MODE, 0x10, 0, 2000000, 0) ||
+           nv_wr32(g, SCC_RAM_INIT, 1) ? -1 : 0;
+}
+
+static void set_ctx_ptr(const nv_gpu *g, const nv_chan *c, uint64_t image) {
+    uint64_t va = nv_arena_va(image);
+    nv_vram_wr32(g, c->inst + 0x210, (uint32_t)va | 4u);
+    nv_vram_wr32(g, c->inst + 0x214, (uint32_t)(va >> 32));
+}
+
+/* The golden context as nouveau makes it (gf100_gr_init, then gf100_grctx_generate): PGRAPH reset,
+ * GR init lists, our microcode, a channel made current on FECS, grctx main written into the
+ * engine, then FECS's save into our buffer. r->stage says how far it got. */
 int nv_gr_golden(const nv_gpu *g, nv_grctx *r) {
     nv_fifo *f = nv_fifo_of(g);
     for (uint32_t i = 0; i < sizeof(*r); i++) ((uint8_t *)r)[i] = 0;
@@ -110,32 +105,36 @@ int nv_gr_golden(const nv_gpu *g, nv_grctx *r) {
     if (nv_fifo_init(g) != 0) return -1;
     const nv_topdev *gr = nv_top_find(&f->top, NV_TOP_GR);
     if (!gr || gr->runl < 0) return -1;
+    r->stage = NV_GRCTX_TOPO;
+    if (nv_gr_reset(g) != 0 || nv_gr_topo(g, &r->topo) != 0) return -1;
+    r->stage = NV_GRCTX_INIT;
+    if (nv_gr_hw_init(g, r) != 0) return -1;
     r->stage = NV_GRCTX_CTXCTL;
     nv_ctxctl_result cr;
-    if (nv_ctxctl_run(g, 10000000u, &cr) != 0 || cr.stage != NV_CTX_OK || !cr.ctx_size ||
+    if (nv_ctxctl_start(g, 10000000u, &cr) != 0 || cr.stage != NV_CTX_OK || !cr.ctx_size ||
         cr.ctx_size > NV_ARENA_SIZE / 4) return -1;
     r->size = cr.ctx_size;
-    if (gpc_mmu(g, r) != 0) return -1;
-    for (uint32_t i = 0; i < GR_ENABLE_N; i++)
-        if (nv_wr32(g, GR_ENABLE[i][0], GR_ENABLE[i][1])) return -1;
 
     r->stage = NV_GRCTX_FE;
-    if (nv_wr32(g, FE_PWR_MODE, 0x12) || nv_poll(g, FE_PWR_MODE, 0x10, 0, 2000000, 0) ||
-        nv_wr32(g, FE_PWR_MODE, 0x10) || nv_poll(g, FE_PWR_MODE, 0x10, 0, 2000000, 0) ||
-        nv_wr32(g, SCC_RAM_INIT, 1)) return -1;
+    if (fe_reset(g) != 0) return -1;
 
     r->stage = NV_GRCTX_ALLOC;
     r->data = nv_vram_alloc(g, CB_RESERVED + r->size, 0x1000);
-    if (!r->data || nv_chan_new(g, 3, gr->runl, &r->chan) != 0) return -1;
+    r->pagepool = nv_vram_alloc(g, NV_GR_PAGEPOOL_SIZE, 0x1000);
+    r->bundle = nv_vram_alloc(g, NV_GR_BUNDLE_SIZE, 0x1000);
+    r->attrib = nv_vram_alloc(g, nv_grctx_attrib_size(&r->topo), 0x1000);
+    if (!r->data || !r->pagepool || !r->bundle || !r->attrib ||
+        nv_chan_new(g, GOLDEN_CHID, gr->runl, &r->chan) != 0) return -1;
     r->image = r->data + CB_RESERVED;
-    uint64_t va = nv_arena_va(r->image);
-    nv_vram_wr32(g, r->chan->inst + 0x210, (uint32_t)va | 4u);
-    nv_vram_wr32(g, r->chan->inst + 0x214, (uint32_t)(va >> 32));
+    set_ctx_ptr(g, r->chan, r->image);
     if (nv_bar_flush(g) != 0) return -1;   /* the image starts zeroed (nv_vram_alloc), as nouveau's */
 
     r->stage = NV_GRCTX_SET_CHAN;
     if (fecs_cmd(g, 1, 0x80000000u | (uint32_t)(r->chan->inst >> 12)) != 0) return -1;
     r->chan_addr = nv_rd32(g, FECS_CHAN_ADDR);
+
+    r->stage = NV_GRCTX_MAIN;
+    if (nv_grctx_main(g, r) != 0) return -1;
 
     r->stage = NV_GRCTX_SAVE;
     if (nv_wr32(g, FECS_CHAN_NEXT, nv_rd32(g, FECS_CHAN_NEXT) & ~0x80000000u) ||
@@ -144,9 +143,31 @@ int nv_gr_golden(const nv_gpu *g, nv_grctx *r) {
     for (uint32_t o = 0; o < r->size; o += 4)
         if (nv_vram_rd32(g, r->image + o) != 0) r->written++;
     for (uint32_t i = 0; i < NV_GRCTX_HEAD; i++) r->head[i] = nv_vram_rd32(g, r->image + 0x100 + i * 4u);
-    /* the header is the host's (gf100_gr_chan_bind; FECS's save leaves it alone): word 0 = per-channel
-     * MMIO list pairs, word 1 = its VA >> 8, applied on the context's first load. Zero (the image
-     * came zeroed): no list yet. */
+    nv_vram_wr32(g, r->chan->inst + 0x210, 0);   /* as nouveau: the golden channel keeps no context */
+    nv_vram_wr32(g, r->chan->inst + 0x214, 0);
+
+    /* A channel's own context (gf100_gr_chan_new + _chan_bind): a copy of the golden image whose
+     * host header (FECS's save leaves it alone) points at the channel's MMIO list: word 0 = pairs,
+     * word 1 = its VA >> 8, applied by FECS on the context's first load. */
+    r->stage = NV_GRCTX_CHAN;
+    uint32_t pair[NV_GR_PATCH_MAX][2];
+    r->npatch = nv_grctx_patch(g, r, pair, NV_GR_PATCH_MAX);
+    r->ctx = nv_vram_alloc(g, r->size, 0x1000);
+    r->mmio = nv_vram_alloc(g, 0x1000, 0x1000);
+    if (r->npatch > NV_GR_PATCH_MAX || !r->ctx || !r->mmio ||
+        nv_chan_new(g, COMPUTE_CHID, gr->runl, &r->cchan) != 0) return -1;
+    for (uint32_t o = 0; o < r->size; o += 4) {
+        uint32_t v = nv_vram_rd32(g, r->image + o);
+        if (v) nv_vram_wr32(g, r->ctx + o, v);   /* r->ctx came zeroed */
+    }
+    for (uint32_t i = 0; i < r->npatch; i++) {
+        nv_vram_wr32(g, r->mmio + i * 8u, pair[i][0]);
+        nv_vram_wr32(g, r->mmio + i * 8u + 4, pair[i][1]);
+    }
+    nv_vram_wr32(g, r->ctx + 0x00, r->npatch);
+    nv_vram_wr32(g, r->ctx + 0x04, (uint32_t)(nv_arena_va(r->mmio) >> 8));
+    set_ctx_ptr(g, r->cchan, r->ctx);
+    if (nv_bar_flush(g) != 0) return -1;
     r->stage = NV_GRCTX_OK;
     r->ready = 1;
     return 0;
@@ -174,11 +195,11 @@ int nv_gr_compute_i2m(const nv_gpu *g, nv_grctx *r, uint64_t dst, uint32_t value
     w[n++] = NV_PB_INC(SUBC_COMPUTE, 0x1b0, 2);
     w[n++] = 0x00001001u;                    /* LAUNCH_DMA: PITCH, one-word struct (as Mesa nve4 uploads) */
     w[n++] = value;                          /* LOAD_INLINE_DATA */
-    if (nv_chan_push(g, r->chan, w, n) != 0 || nv_chan_kick(g, r->chan) != 0) return -1;
+    if (nv_chan_push(g, r->cchan, w, n) != 0 || nv_chan_kick(g, r->cchan) != 0) return -1;
     return nv_vram_wait(g, dst, value, 1000000, 0);
 }
 
-/* KEPLER_COMPUTE_B on the context's channel: a one-word report semaphore. 0 = the value landed. */
+/* KEPLER_COMPUTE_B on the compute channel: a one-word report semaphore. 0 = the value landed. */
 int nv_gr_compute_sem(const nv_gpu *g, nv_grctx *r, uint64_t sem, uint32_t value) {
     uint32_t w[12], n = 0;
     uint64_t va = nv_arena_va(sem);
@@ -188,7 +209,7 @@ int nv_gr_compute_sem(const nv_gpu *g, nv_grctx *r, uint64_t sem, uint32_t value
     w[n++] = (uint32_t)va;                   /* B: lower */
     w[n++] = value;                          /* C: payload */
     w[n++] = 0x10000000u;                    /* D: RELEASE, STRUCTURE_SIZE ONE_WORD */
-    if (nv_chan_push(g, r->chan, w, n) != 0 || nv_chan_kick(g, r->chan) != 0) return -1;
+    if (nv_chan_push(g, r->cchan, w, n) != 0 || nv_chan_kick(g, r->cchan) != 0) return -1;
     return nv_vram_wait(g, sem, value, 1000000, 0);
 }
 
@@ -225,18 +246,46 @@ static void put_gr_state(const nv_gpu *g) {
 static const char *stage_name(int s) {
     switch (s) {
     case NV_GRCTX_FIFO: return "PFIFO init / no GR in PTOP";
+    case NV_GRCTX_TOPO: return "PGRAPH reset / GPC, TPC, PPC counts unreadable";
+    case NV_GRCTX_INIT: return "GR init (step ";
     case NV_GRCTX_CTXCTL: return "ctxctl (run gpu gr N pgob first)";
-    case NV_GRCTX_FE: return "FE power mode / SCC RAM init";
+    case NV_GRCTX_FE: return "FE power mode / FECS reset / SCC RAM init";
     case NV_GRCTX_ALLOC: return "arena or channel";
     case NV_GRCTX_SET_CHAN: return "HUB_SET_CHAN never done";
+    case NV_GRCTX_MAIN: return "grctx main (step ";
     case NV_GRCTX_SAVE: return "the unload (save) never finished";
+    case NV_GRCTX_CHAN: return "the compute channel's context";
     default: return "ok";
     }
+}
+
+static void put_topo(const nv_grtopo *t) {
+    nv_puts("    GPCs ");
+    nv_put_dec((uint64_t)t->gpc_nr);
+    nv_puts(", TPCs");
+    for (int i = 0; i < t->gpc_nr; i++) { nv_puts(i ? "," : " "); nv_put_dec(t->tpc_nr[i]); }
+    nv_puts(" = ");
+    nv_put_dec((uint64_t)t->tpc_total);
+    nv_puts(", ROPs ");
+    nv_put_dec((uint64_t)t->rop_nr);
+    nv_puts(", PPC TPC masks");
+    for (int i = 0; i < t->gpc_nr; i++) {
+        nv_puts(" ");
+        nv_put_hex(t->ppc_tpc_mask[i][0], 2);
+        nv_puts("/");
+        nv_put_hex(t->ppc_tpc_mask[i][1], 2);
+    }
+    nv_puts("\r\n    screen tiles (row offset ");
+    nv_put_dec(t->screen_tile_row_offset);
+    nv_puts("):");
+    for (int i = 0; i < t->tpc_total; i++) { nv_puts(" "); nv_put_dec(t->tile[i]); }
+    nv_puts("\r\n");
 }
 
 static int cmd_ctx(const nv_gpu *g) {
     nv_grctx *r = nv_grctx_of(g);
     int rc = nv_gr_golden(g, r);
+    if (r->stage > NV_GRCTX_TOPO) put_topo(&r->topo);
     if (r->size) {
         hx("    ctxctl ready: context image ", r->size, 5);
         nv_puts(" bytes\r\n");
@@ -244,6 +293,10 @@ static int cmd_ctx(const nv_gpu *g) {
     if (rc) {
         nv_puts("    GR context FAILED at: ");
         nv_puts(stage_name(r->stage));
+        if (r->stage == NV_GRCTX_INIT || r->stage == NV_GRCTX_MAIN) {
+            nv_put_dec((uint64_t)(r->stage == NV_GRCTX_INIT ? r->init_step : r->main_step));
+            nv_puts(")");
+        }
         nv_puts("\r\n");
         put_gr_state(g);
         return -1;
@@ -261,6 +314,11 @@ static int cmd_ctx(const nv_gpu *g) {
         nv_puts(i % 8 ? " " : "\r\n     ");
         nv_put_hex(r->head[i], 8);
     }
+    hx("\r\n    compute channel 4 inst ", r->cchan->inst, 10);
+    hx(", context (golden copy) at VA ", nv_arena_va(r->ctx), 10);
+    nv_puts(", MMIO list ");
+    nv_put_dec(r->npatch);
+    nv_puts(" pairs");
     nv_puts(r->written ? "\r\n    GR context OK: FECS saved the engine into our buffer\r\n"
                        : "\r\n    GR context FAILED: FECS wrote nothing\r\n");
     return r->written ? 0 : -1;

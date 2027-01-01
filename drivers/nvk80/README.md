@@ -33,9 +33,11 @@ Bring-up on a die (in this order; each prints what it read back):
                            PBDMA runs our push buffer (semaphore releases into VRAM, read back)
     gpu ce N test [MB]     the copy engine: host RAM -> VRAM -> VRAM -> host RAM, compared, MB/s
     gpu ce N vram [MB]     every dword of VRAM outside the arena, pattern + inverse, through CE
-    gpu gr N ctx           (after gr N pgob) ctxctl, then FECS saves a channel's context into our buffer
-    gpu gr N compute       that context on GR's runlist, KEPLER_COMPUTE_B bound; inline-to-memory and a
-                           report semaphore are sent (they land only once GR's init lists exist)
+    gpu gr N ctx           (after gr N pgob) the golden context: PGRAPH reset, GR init (nouveau's gk110b
+                           lists, floorsweeping from the die), ctxctl, grctx main on a current channel,
+                           FECS's save into our buffer; then a compute channel with a copy of it
+    gpu gr N compute       that channel on GR's runlist, KEPLER_COMPUTE_B bound: inline-to-memory and two
+                           report semaphores land in VRAM, read back
 
     gpu devinit N parse    walk the scripts without running them; `make nvk80-nvinit` builds
                            build/nvk80/nvinit, which runs them over a VBIOS file against a register file
@@ -46,7 +48,8 @@ Bring-up on a die (in this order; each prints what it read back):
 
 Writes go only where `nv_wr_allowed` says (PMC_ENABLE, 0x260, the PRI ring start, FECS/GPCCS, the
 power-gate steps, PRAMIN, the MMU's page size and TLB, the BAR flush, PFIFO's PBDMA/BAR1/runlist/
-preempt/interrupt registers and our channels' CCSRs), except devinit's: those go where the VBIOS says, never to the die's PCI
+preempt/interrupt registers and our channels' CCSRs; for GR init all of PGRAPH 0x400000-0x41ffff, each GPC's
+window and two LTC words), except devinit's: those go where the VBIOS says, never to the die's PCI
 identity in the config mirror or to the PROM.
 
 Everything the GPU reads (page tables, instance blocks, GPFIFOs, push buffers) is in VRAM, in the

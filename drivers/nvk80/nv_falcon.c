@@ -169,14 +169,20 @@ int nv_fal_probe(const nv_gpu *g, uint32_t base, nv_probe_result *r) {
  * FECS code, read both back per falcon, start FECS; its init starts each GPCCS and sets
  * CC_SCRATCH(0) bit 31 when every one reported. */
 int nv_ctxctl_run(const nv_gpu *g, uint32_t timeout_us, nv_ctxctl_result *r) {
-    nv_fw hub, gpc;
-    nv_falinfo fi;
-    nv_fw_fecs(&hub);
-    nv_fw_gpccs(&gpc);
     r->stage = NV_CTX_RESET;
     r->bad_falcon = 0;
     r->where = 0;
     if (nv_gr_reset(g) != 0) return -1;
+    return nv_ctxctl_start(g, timeout_us, r);
+}
+
+int nv_ctxctl_start(const nv_gpu *g, uint32_t timeout_us, nv_ctxctl_result *r) {
+    nv_fw hub, gpc;
+    nv_falinfo fi;
+    nv_fw_fecs(&hub);
+    nv_fw_gpccs(&gpc);
+    r->bad_falcon = 0;
+    r->where = 0;
     r->gpcs = nv_gr_gpcs(g);
     r->stage = NV_CTX_FIT;
     if (r->gpcs == 0 || nv_fal_info(g, NV_FECS, &fi) != 0 || !nv_fal_fits(&fi, &hub)) {

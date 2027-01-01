@@ -4,13 +4,14 @@
  * The hub and GPC microcode save and restore these registers on a context switch; their init
  * walks the lists in DMEM to size the context. The host appends them after the microcode's data
  * before starting FECS (without them the lists are empty, and mmctx_size, a do-while, walks all of
- * DMEM). Tables and loader from nouveau's drivers/gpu/drm/nouveau/nvkm/engine/gr/: the gk110
- * packs gk110_grctx_pack_{hub,gpc_0,gpc_1,tpc,ppc} (ctxgk110.c, with the lists they share from
- * ctxgf100.c, ctxgf117.c, ctxgf119.c, ctxgk104.c), flattened in order so the driver holds no table
- * of pointers, and gf100.c gf100_gr_init_csdata. Only addr/count/pitch are used here; data is the
- * default value, for the golden context (GR init, later). Those files' notice:
+ * DMEM). Tables and loader from nouveau's drivers/gpu/drm/nouveau/nvkm/engine/gr/: the packs
+ * gk110_grctx_pack_{hub,gpc_0,gpc_1,ppc} (ctxgk110.c) and gk110b_grctx_pack_tpc (ctxgk110b.c), with
+ * the lists they share from ctxgf100.c, ctxgf117.c, ctxgf119.c, ctxgk104.c, flattened in order so
+ * the driver holds no table of pointers, and gf100.c gf100_gr_init_csdata. The loader uses
+ * addr/count/pitch; the golden context (nv_grinit.c) writes every list's data too, with
+ * gf100_grctx_pack_zcull (ctxgf100.c), which is written but not switched. Those files' notice:
  *
- * Copyright 2010 Red Hat Inc.
+ * Copyright 2010, 2013 Red Hat Inc.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
  * copy of this software and associated documentation files (the "Software"),
@@ -228,7 +229,7 @@ static const nv_gr_init GK110_TPC[] = {
     /* gk110_grctx_init_l1c_0 (ctxgk110.c) */
     { 0x419ce8,   1, 0x04, 0x00000000 },
     { 0x419cf4,   1, 0x04, 0x00000203 },
-    /* gk110_grctx_init_sm_0 (ctxgk110.c) */
+    /* gk110b_grctx_init_sm_0 (ctxgk110b.c: gk110_grctx_init_sm_0 with 0x419f70 = 0x6300) */
     { 0x419e04,   1, 0x04, 0x00000000 },
     { 0x419e08,   1, 0x04, 0x0000001d },
     { 0x419e0c,   1, 0x04, 0x00000000 },
@@ -249,7 +250,7 @@ static const nv_gr_init GK110_TPC[] = {
     { 0x419f40,   1, 0x04, 0x00000018 },
     { 0x419f44,   3, 0x04, 0x00000000 },
     { 0x419f58,   1, 0x04, 0x00000000 },
-    { 0x419f70,   1, 0x04, 0x00007300 },
+    { 0x419f70,   1, 0x04, 0x00006300 },
     { 0x419f78,   1, 0x04, 0x000000eb },
     { 0x419f7c,   1, 0x04, 0x00000404 },
 };
@@ -273,6 +274,34 @@ static const nv_gr_init GK110_PPC[] = {
     { 0x41bfe4,   1, 0x04, 0x00000000 },
 };
 
+static const nv_gr_init GF100_ZCULL[] = {
+    /* gf100_grctx_init_zcullr_0 (ctxgf100.c) */
+    { 0x418a00,   3, 0x04, 0x00000000 },
+    { 0x418a0c,   1, 0x04, 0x00010000 },
+    { 0x418a10,   3, 0x04, 0x00000000 },
+    { 0x418a20,   3, 0x04, 0x00000000 },
+    { 0x418a2c,   1, 0x04, 0x00010000 },
+    { 0x418a30,   3, 0x04, 0x00000000 },
+    { 0x418a40,   3, 0x04, 0x00000000 },
+    { 0x418a4c,   1, 0x04, 0x00010000 },
+    { 0x418a50,   3, 0x04, 0x00000000 },
+    { 0x418a60,   3, 0x04, 0x00000000 },
+    { 0x418a6c,   1, 0x04, 0x00010000 },
+    { 0x418a70,   3, 0x04, 0x00000000 },
+    { 0x418a80,   3, 0x04, 0x00000000 },
+    { 0x418a8c,   1, 0x04, 0x00010000 },
+    { 0x418a90,   3, 0x04, 0x00000000 },
+    { 0x418aa0,   3, 0x04, 0x00000000 },
+    { 0x418aac,   1, 0x04, 0x00010000 },
+    { 0x418ab0,   3, 0x04, 0x00000000 },
+    { 0x418ac0,   3, 0x04, 0x00000000 },
+    { 0x418acc,   1, 0x04, 0x00010000 },
+    { 0x418ad0,   3, 0x04, 0x00000000 },
+    { 0x418ae0,   3, 0x04, 0x00000000 },
+    { 0x418aec,   1, 0x04, 0x00010000 },
+    { 0x418af0,   3, 0x04, 0x00000000 },
+};
+
 #define N(t) (uint32_t)(sizeof(t) / sizeof((t)[0]))
 
 int nv_grctx_list(int which, const nv_gr_init **list, uint32_t *n) {
@@ -282,6 +311,7 @@ int nv_grctx_list(int which, const nv_gr_init **list, uint32_t *n) {
     case NV_GRCTX_GPC_1: *list = GK110_GPC_1; *n = N(GK110_GPC_1); return 0;
     case NV_GRCTX_TPC:   *list = GK110_TPC;   *n = N(GK110_TPC);   return 0;
     case NV_GRCTX_PPC:   *list = GK110_PPC;   *n = N(GK110_PPC);   return 0;
+    case NV_GRCTX_ZCULL: *list = GF100_ZCULL; *n = N(GF100_ZCULL); return 0;
     default:             return -1;
     }
 }

@@ -248,6 +248,8 @@ int  nv_poll(const nv_gpu *g, uint32_t off, uint32_t mask, uint32_t want, uint32
              uint32_t *last);
 int  nv_fal_probe(const nv_gpu *g, uint32_t base, nv_probe_result *r);
 int  nv_ctxctl_run(const nv_gpu *g, uint32_t timeout_us, nv_ctxctl_result *r);
+/* the same without the PGRAPH reset first (GR init, nv_grinit.c, ran in between) */
+int  nv_ctxctl_start(const nv_gpu *g, uint32_t timeout_us, nv_ctxctl_result *r);
 
 /* gpu wr N OFF VAL | gr N on|off|reset | falcon N [probe|ctxctl] | falcon N dump F imem|dmem OFF CNT */
 void nv_cmd_wr(int die, uint32_t off, uint32_t val);
@@ -269,7 +271,7 @@ void nv_cmd_ring(int die, int start);
 /* ---- context-switch register lists (nv_grctx.c, nouveau's gk110 grctx packs) ---- */
 
 typedef struct { uint32_t addr, count, pitch, data; } nv_gr_init;
-enum { NV_GRCTX_HUB, NV_GRCTX_GPC_0, NV_GRCTX_GPC_1, NV_GRCTX_TPC, NV_GRCTX_PPC };
+enum { NV_GRCTX_HUB, NV_GRCTX_GPC_0, NV_GRCTX_GPC_1, NV_GRCTX_TPC, NV_GRCTX_PPC, NV_GRCTX_ZCULL };
 int nv_grctx_list(int which, const nv_gr_init **list, uint32_t *n);   /* 0 ok */
 /* append list `which` to falcon's DMEM list at DMEM[starstar] (register offsets from base) */
 int nv_fal_csdata(const nv_gpu *g, uint32_t falcon, int which, uint32_t starstar, uint32_t base);
@@ -421,21 +423,58 @@ int    nv_ce_copy(const nv_gpu *g, nv_ce *ce, uint64_t dst, int dst_t, uint64_t 
                   uint64_t bytes, uint32_t timeout_us);
 void   nv_cmd_ce(int die, const char *op, uint32_t mb);
 
+/* ---- GR init and the golden context's contents (nv_grinit.c, tables nv_grinit_tab.c) ---- */
+
+#define NV_GR_TPC_PER_GPC  8
+#define NV_GR_PPC          2          /* gk110b ppc_nr */
+#define NV_GR_TILES        32         /* screen tiles (and the most TPCs we take) */
+#define NV_GR_BUNDLE_SIZE  0x3000u    /* gk110b_grctx bundle_size */
+#define NV_GR_PAGEPOOL_SIZE 0x8000u
+#define NV_GR_PATCH_MAX    64         /* per-channel MMIO pairs (36 on a 5-GPC die) */
+typedef struct {
+    int     gpc_nr, rop_nr, tpc_total, tpc_max, ppc_total, sm_nr;
+    uint8_t tpc_nr[NV_MAX_GPC], ppc_nr[NV_MAX_GPC], ppc_mask[NV_MAX_GPC];
+    uint8_t ppc_tpc_mask[NV_MAX_GPC][NV_GR_PPC], ppc_tpc_nr[NV_MAX_GPC][NV_GR_PPC];
+    uint8_t screen_tile_row_offset;
+    uint8_t tile[NV_GR_TILES];
+    uint8_t sm_gpc[NV_GR_TILES], sm_tpc[NV_GR_TILES];
+} nv_grtopo;
+enum { NV_GR_MMIO, NV_GR_ICMD, NV_GR_MTHD_A197, NV_GR_MTHD_902D };
+enum { NV_GRINIT_MMU, NV_GRINIT_MMIO, NV_GRINIT_IDLE, NV_GRINIT_ZCULL, NV_GRINIT_FBP, NV_GRINIT_EXCEPTIONS,
+       NV_GRINIT_DONE };
+enum { NV_GRMAIN_LISTS, NV_GRMAIN_IDLE1, NV_GRMAIN_PATCH, NV_GRMAIN_FLOORSWEEP, NV_GRMAIN_IDLE2,
+       NV_GRMAIN_ICMD, NV_GRMAIN_MTHD, NV_GRMAIN_IDLE3, NV_GRMAIN_DONE };
+int nv_grinit_list(int which, const nv_gr_init **list, uint32_t *n);   /* 0 ok */
+int nv_grinit_reg(uint32_t off);
+int nv_gr_topo(const nv_gpu *g, nv_grtopo *t);                          /* 0 ok, -1 unreadable */
+int nv_gr_wait_idle(const nv_gpu *g);
+int nv_gr_pack_mmio(const nv_gpu *g, const nv_gr_init *init, uint32_t n);
+int nv_gr_icmd(const nv_gpu *g, const nv_gr_init *init, uint32_t n);
+int nv_gr_mthd(const nv_gpu *g, const nv_gr_init *init, uint32_t n, uint32_t klass);
+
 /* ---- GR context and the compute class (nv_gr.c) ---- */
 
-enum { NV_GRCTX_FIFO, NV_GRCTX_CTXCTL, NV_GRCTX_FE, NV_GRCTX_ALLOC, NV_GRCTX_SET_CHAN, NV_GRCTX_SAVE,
-       NV_GRCTX_OK };
+enum { NV_GRCTX_FIFO, NV_GRCTX_TOPO, NV_GRCTX_INIT, NV_GRCTX_CTXCTL, NV_GRCTX_FE, NV_GRCTX_ALLOC,
+       NV_GRCTX_SET_CHAN, NV_GRCTX_MAIN, NV_GRCTX_SAVE, NV_GRCTX_CHAN, NV_GRCTX_OK };
 #define NV_GRCTX_HEAD 16
 typedef struct {
-    int      ready, stage, bound_class;
-    uint32_t size, written, chan_addr, chan_after;
-    uint64_t data, image;         /* VRAM: CB_RESERVED + the image */
+    int      ready, stage, init_step, main_step, bound_class;
+    uint32_t size, written, chan_addr, chan_after, npatch;
+    uint64_t data, image;         /* VRAM: CB_RESERVED + the golden image */
     uint64_t mmu_wr, mmu_rd;      /* the GPC MMU's fault buffers */
-    nv_chan *chan;
+    uint64_t pagepool, bundle, attrib;   /* the global context buffers (gf100_gr_oneinit) */
+    uint64_t ctx, mmio;           /* the compute channel's context (a golden copy) and MMIO list */
+    nv_chan *chan;                /* the golden context's channel (3) */
+    nv_chan *cchan;               /* the compute channel (4) */
+    nv_grtopo topo;
     uint32_t head[NV_GRCTX_HEAD];
 } nv_grctx;
 int       nv_gr_reg(uint32_t off);
 nv_grctx *nv_grctx_of(const nv_gpu *g);
+int       nv_gr_hw_init(const nv_gpu *g, nv_grctx *r);
+int       nv_grctx_main(const nv_gpu *g, nv_grctx *r);
+uint32_t  nv_grctx_patch(const nv_gpu *g, const nv_grctx *r, uint32_t pair[][2], uint32_t max);
+uint32_t  nv_grctx_attrib_size(const nv_grtopo *t);
 int       nv_gr_golden(const nv_gpu *g, nv_grctx *r);
 int       nv_gr_compute_i2m(const nv_gpu *g, nv_grctx *r, uint64_t dst, uint32_t value);
 int       nv_gr_compute_sem(const nv_gpu *g, nv_grctx *r, uint64_t sem, uint32_t value);

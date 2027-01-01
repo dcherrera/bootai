@@ -15,8 +15,8 @@
  *     buffers (nv_dma_alloc); a host side without bus mastering on the die and every bridge above
  *     it is a master abort (nothing copied), then the one-word semaphore release;
  *   - GR's runlist runs once FECS has finished init (fake_falcon.h): host methods as above, SET_OBJECT
- *     into the FE object table (0x404200 + subchannel * 4), compute-class methods consumed with no
- *     effect, which is what the die does before GR's init lists (plan 4.1);
+ *     into the FE object table (0x404200 + subchannel * 4), compute-class methods to fake_pgraph.h
+ *     (they land only on a context made with GR init, as on the die);
  *   - a bind without BAR1's USERD snoop set up (0x1704, 0x2254) is a bind error
  *     (SNOOP_WITHOUT_BAR1, nouveau's enum name) [inferred: not provoked on the die].
  */

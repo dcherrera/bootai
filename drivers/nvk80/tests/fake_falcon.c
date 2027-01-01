@@ -4,6 +4,7 @@
 
 #include "fake_falcon.h"
 #include "fake_fifo.h"
+#include "fake_pgraph.h"
 #include "../nv_internal.h"
 
 #include <string.h>
@@ -22,6 +23,7 @@ static void gr_reset(void) {
     fal_empty(&fake_gr.fecs, 0x4000, 0x1000);
     for (int i = 0; i < FAKE_GPC; i++)
         fal_empty(&fake_gr.gpccs[i], 0x2000, 0x800);
+    fake_pgraph_reset();
 }
 
 void fake_gr_init(int ngpc) {
@@ -30,6 +32,7 @@ void fake_gr_init(int ngpc) {
     fake_gr.corrupt_word = -1;
     fake_gr.unk260 = 1;
     fake_gr.ring_up = 1;
+    fake_pgraph_init(ngpc);
     gr_reset();
 }
 
@@ -78,6 +81,7 @@ static void fal_start(fake_falcon *f, int is_fecs) {
     f->scratch[0] |= 0x80000000u;
     f->scratch[7] = 0;
     f->ctx_ready = 1;
+    fake_pgraph_fecs_start();
 }
 
 /* hub.fuc's context save: the engine state into the image at the context pointer of the channel in
@@ -87,6 +91,7 @@ static void fecs_save(fake_falcon *f) {
     uint32_t lo = fake_vram_rd(inst + 0x210), hi = fake_vram_rd(inst + 0x214);
     if (!(lo & 4u) || fake_translate(inst, (((uint64_t)hi << 32) | lo) & ~(uint64_t)0xFFFu, &pa) != 0) return;
     for (uint32_t i = 0; i < 64; i++) fake_vram_wr(pa + 0x100 + i * 4u, 0x0b000000u | i);
+    fake_pgraph_save(inst, pa);
     f->saves++;
 }
 
@@ -236,7 +241,7 @@ int fake_gr_rd(uint32_t off, uint32_t *v) {
         return 1;
     }
     if (off >= 0x400000 && off < 0x406000 && !fake_gr.powered) { *v = 0xBADF1002u; return 1; }
-    if (off == 0x404170) { *v = fake_get_reg(0, off) & ~0x10u; return 1; }   /* FE power mode: switches at once */
+    if (off == 0x404170) { *v = fake_pgraph_reg(off) & ~0x10u; return 1; }   /* FE power mode: switches at once */
     if (ring_rd(off, v)) return 1;
     if (off == NV_PMC_UNK260) { *v = fake_gr.unk260; return 1; }
     if (off >= NV_FECS && off < NV_FECS + 0x1000u) {
@@ -247,11 +252,15 @@ int fake_gr_rd(uint32_t off, uint32_t *v) {
     if (off >= NV_GPCCS(0) && off < NV_GPCCS(NV_MAX_GPC) && (off & 0x7000u) == 0x2000u) {
         int i = (int)((off - NV_GPCCS(0)) / 0x8000u);
         if (!fake_gr.on || !fake_gr.ring_up || i >= fake_gr.ngpc) { *v = 0xBADF3000u; return 1; }
-        if ((off & 0xFFFu) == 0x608) { *v = 3; return 1; }     /* TPCs in this GPC */
+        if ((off & 0xFFFu) == 0x608) { *v = i < FP_GPC ? fake_pgraph.tpcs[i] : 0; return 1; }   /* TPCs in this GPC */
         return fal_rd(&fake_gr.gpccs[i], off & 0xFFFu, v);
     }
     if (off >= NV_GPCCS_BCAST && off < NV_GPCCS_BCAST + 0x1000u) {
         *v = fake_gr.on ? 0 : 0xBADF3000u;
+        return 1;
+    }
+    if (fake_pgraph_rd(off, v)) {   /* PGRAPH's own registers (fake_pgraph.c) */
+        if (!fake_gr.on) *v = 0xBADF1200u;
         return 1;
     }
     return 0;
@@ -273,6 +282,7 @@ int fake_gr_wr(uint32_t off, uint32_t v) {
     if (off == NV_PMC_UNK260) { fake_gr.unk260 = v; return 1; }
     if (ring_wr(off, v)) return 1;
     if (off >= NV_FECS && off < NV_FECS + 0x1000u) {
+        if (fake_gr.on) fake_pgraph_fecs_wr(off - NV_FECS, v);
         if (fake_gr.on) fal_wr(&fake_gr.fecs, off - NV_FECS, v, 1, -1);
         return 1;
     }
@@ -286,5 +296,8 @@ int fake_gr_wr(uint32_t off, uint32_t v) {
         if (fake_gr.on && fake_gr.ring_up && i < fake_gr.ngpc) fal_wr(&fake_gr.gpccs[i], off & 0xFFFu, v, 0, i);
         return 1;
     }
+    if (fake_gr.on && fake_pgraph_wr(off, v)) return 1;
+    if (off >= 0x400000u && off < 0x420000u) return 1;   /* PGRAPH while in reset: lost */
+    if (off >= 0x500000u && off < 0x528000u) return 1;
     return 0;   /* not PGRAPH: fake_nv keeps it as a plain register */
 }
