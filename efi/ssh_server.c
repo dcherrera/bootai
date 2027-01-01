@@ -135,10 +135,10 @@ int ba_ssh_conf_line(const char *ls, const char *le) {
 
 /* ---- callbacks for the core ---- */
 
-/* BootAI applies no relocations (efi/reloc.c is a dummy), so an absolute address must never come
- * from a data literal. -O3 merged the three callback stores in ba_ssh_server_start into one
- * vector store whose first pointer sat unrelocated in .data (QEMU: a jump to the raw image
- * offset, #UD). An empty asm on each address makes gcc build it in a register (RIP-relative). */
+/* -O3 merged the three callback stores in ba_ssh_server_start into one vector store whose first
+ * pointer came from a data literal; before efi/reloc.c applied relocations that literal was the
+ * raw image offset (QEMU: #UD). An empty asm on each address makes gcc build it in a register
+ * (RIP-relative), so it needs no relocation either way. */
 #define CODE_ADDR(f) ({ __typeof__(f) *p_ = &(f); __asm__("" : "+r"(p_)); p_; })
 
 static int cb_random(void *ctx, uint8_t *out, size_t n) {

@@ -179,7 +179,7 @@ static int try_one_vocab(const char *path) {
 
 /* Try to load a vocab that matches the current g_model's vocab_size.
  * Returns 1 on success, 0 if no matching vocab found.
- * Uses direct string literals — no static pointer arrays (PIC relocation issue). */
+ * Uses direct string literals. */
 static int try_load_matching_vocab(void) {
     if (try_one_vocab(VOCAB_PATH)) return 1;
     if (try_one_vocab(MODELS_DIR "\\qwen25-coder-05b\\vocab.btv")) return 1;
@@ -1742,6 +1742,12 @@ EFI_STATUS __attribute__((ms_abi)) efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_T
 
     /* Clear screen */
     efi_clear_screen();
+
+    {
+        char num[24];
+        u64_to_str(num, ba_reloc_count);
+        efi_print_ascii("  relocations: "); efi_print_ascii(num); efi_print_ascii(" applied\r\n");
+    }
 
     /* Clear CapsLock/NumLock toggle state (Dell BIOS starts with CapsLock on) */
     efi_keyboard_init();

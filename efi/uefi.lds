@@ -2,10 +2,15 @@
 OUTPUT_FORMAT("elf64-x86-64")
 OUTPUT_ARCH(i386:x86-64)
 
-ENTRY(efi_main)
+/* efi/reloc.c: applies .rela, then calls efi_main */
+ENTRY(ba_efi_start)
 
 SECTIONS
 {
+    /* Linked at 0: a pointer's value is its RVA until efi/reloc.c adds the load address */
+    . = 0;
+    ImageBase = .;
+
     /* Start after PE headers (SectionAlignment = 0x1000) */
     . = 0x1000;
 
@@ -38,6 +43,14 @@ SECTIONS
 
     . = ALIGN(0x1000);
 
+    /* The dynamic relocations efi/reloc.c applies at entry (in the PE image: objcopy -j .rela) */
+    .rela : {
+        *(.rela.dyn)
+        *(.rela.*)
+    }
+
+    . = ALIGN(0x1000);
+
     /* Dummy .reloc section — UEFI PE loader requires this */
     .reloc : {
         *(.reloc)
@@ -53,7 +66,5 @@ SECTIONS
         *(.eh_frame*)
         *(.gnu*)
         *(.debug*)
-        *(.rel .rel.*)
-        *(.rela .rela.*)
     }
 }

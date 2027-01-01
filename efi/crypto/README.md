@@ -30,9 +30,8 @@ ML-KEM-768 (FIPS 203) for the `mlkem768x25519-sha256` key exchange in `ssh/ba_ss
   `mlkem/SHA256SUMS` lists every file (`cd efi/crypto/mlkem && shasum -a 256 -c SHA256SUMS`).
 - **Build:** `ba_mlkem.c` is the one compilation unit (it includes `mlkem/mlkem_native.c`); `ba_mlkem_config.h`
   is BootAI's configuration (ML-KEM-768, namespace `ba_mlkem_`, derandomized API only, BootAI's memcpy/memset);
-  `ba_mlkem.h` is the header to include. No data relocations and no VEX instructions in the object (BootAI
-  applies no relocations). Stack: about 17 KB for one encapsulation (gcc `-fstack-usage`: 13.3 KB in
-  `indcpa_enc` plus its deepest callee).
+  `ba_mlkem.h` is the header to include. No data relocations and no VEX instructions in the object. Stack:
+  about 17 KB for one encapsulation (gcc `-fstack-usage`: 13.3 KB in `indcpa_enc` plus its deepest callee).
 
 Do not hand-edit these files. To update: fetch the release tag, copy the same subset, regenerate `SHA256SUMS`,
 and run `make test-ssh-mlkem` (the NIST ACVP vectors) and `make test-ssh`.
