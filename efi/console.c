@@ -105,6 +105,15 @@ void efi_print_ascii(const char *str) {
     }
 }
 
+/* Into the log buffer (/api/log, bootai.log) only, not the screen */
+void efi_log_ascii(const char *str) {
+    if (!str) return;
+    if (!log_active && efi_fs_root()) log_active = 1;
+    if (!log_active) return;
+    while (*str && log_pos < LOG_BUF_SIZE - 1)
+        log_buf[log_pos++] = *str++;
+}
+
 void efi_print_line(const char *str) {
     efi_print_ascii(str);
     efi_print_ascii("\r\n");

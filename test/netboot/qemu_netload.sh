@@ -6,13 +6,15 @@
 #                                          /v1/models names it
 #   test/netboot/qemu_netload.sh corrupt   # one byte of model.btw flipped: sha256 mismatch, nothing loaded
 #   test/netboot/qemu_netload.sh missing   # model= names a folder the server doesn't have: nothing loaded
+#   test/netboot/qemu_netload.sh stream    # while a /v1 stream generates, /health and /v1/models answer
+#                                          (build/test/httpload, 2 clients): all 200, done before the stream
 #
 # MODEL_DIR holds model.btw + vocab.btv (default build/netboot/models/smollm-135m). A local static
 # server (test/netboot/statichttpd.c) stands in for the boot server; the guest reaches it as 10.0.2.2.
 # OVMF + a NIC with no option ROM, so BootAI's own driver and ns_* stack own it.
 # Env: EFI (default all_bootai.efi), TIMEOUT (default 240), OUT (default build/qemu),
 #      NIC (default e1000e; rtl8139 runs BootAI's rtl8111 driver), HPORT (hostfwd to :8080,
-#      default 18473), SPORT (static server, default 18474), MEM (guest MB, default 2048).
+#      and HPORT+1, default 18473), SPORT (static server, default 18476), MEM (guest MB, default 2048).
 # Starts one QEMU and one server and kills only those two pids.
 set -u
 mode=${1:-ok}
@@ -20,9 +22,9 @@ EFI=${EFI:-all_bootai.efi}
 TIMEOUT=${TIMEOUT:-240}
 OUT=${OUT:-build/qemu}
 HPORT=${HPORT:-18473}
-SPORT=${SPORT:-18474}
+SPORT=${SPORT:-18476}   # HPORT and HPORT+1 are hostfwd
 MODEL_DIR=${MODEL_DIR:-build/netboot/models/smollm-135m}
-case $mode in ok|corrupt|missing) ;; *) echo "usage: $0 ok|corrupt|missing"; exit 2 ;; esac
+case $mode in ok|corrupt|missing|stream) ;; *) echo "usage: $0 ok|corrupt|missing|stream"; exit 2 ;; esac
 
 qemu=$(command -v qemu-system-x86_64) || { echo "FAIL: qemu-system-x86_64 not found"; exit 2; }
 share="$(dirname "$qemu")/../share/qemu"
@@ -34,6 +36,7 @@ vars_src="$share/edk2-i386-vars.fd"
 
 mkdir -p build/test "$OUT"
 cc -std=c11 -Wall -Wextra -Werror -O2 -D_DEFAULT_SOURCE -o build/test/statichttpd test/netboot/statichttpd.c || exit 2
+cc -std=c11 -Wall -Wextra -Werror -O2 -o build/test/httpload test/net/httpload.c || exit 2
 
 # The store: manifest from the real files; "corrupt" serves a copy with one byte flipped
 store="$OUT/netload-store"
@@ -68,16 +71,32 @@ spid=$!
     -drive if=pflash,format=raw,readonly=on,file="$code" \
     -drive if=pflash,format=raw,file="$OUT/vars-netload.fd" \
     -drive format=raw,file=fat:rw:"$esp" \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:$HPORT-:8080 -device "${NIC:-e1000e}",netdev=n0,romfile= \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:$HPORT-:8080,hostfwd=tcp:127.0.0.1:$((HPORT + 1))-:8080 -device "${NIC:-e1000e}",netdev=n0,romfile= \
     -serial file:"$log" 2>"$OUT/qemu-netload-$mode.err" </dev/null &
 pid=$!
 
-reply= models=
+reply= models= running=0 lrc=1
 for (( t = 0; t < TIMEOUT; t++ )); do
     kill -0 "$pid" 2>/dev/null || break
     if grep -q "HTTP server listening" "$log" 2>/dev/null; then
         sleep 2
         models=$(curl -s --max-time 15 "http://127.0.0.1:$HPORT/v1/models")
+        if [[ $mode == stream ]]; then
+            # a long stream; once its first token is out, load the other routes beside it
+            curl -s -N --max-time 600 -H 'Content-Type: application/json' \
+                -d '{"messages":[{"role":"user","content":"Count from 1 to 200, one number per line."}],"max_tokens":96,"stream":true}' \
+                "http://127.0.0.1:$HPORT/v1/chat/completions" >"$OUT/stream.txt" 2>&1 &
+            cpid=$!
+            for (( w = 0; w < 300; w++ )); do grep -q '"content"' "$OUT/stream.txt" && break; sleep 1; done
+            build/test/httpload 127.0.0.1 "$HPORT" -c 2 -P 2 -n 40 -p /health -t 60000 >"$OUT/stream-load.txt" 2>&1
+            lrc=$?
+            build/test/httpload 127.0.0.1 "$HPORT" -c 2 -P 2 -n 10 -p /v1/models -t 60000 >>"$OUT/stream-load.txt" 2>&1
+            lrc=$(( lrc | $? ))
+            running=0; kill -0 "$cpid" 2>/dev/null && running=1
+            (( cpid > 0 )) && wait "$cpid"
+            reply=$(cat "$OUT/stream.txt")
+            break
+        fi
         reply=$(curl -s --max-time 120 -H 'Content-Type: application/json' \
             -d '{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":8}' \
             "http://127.0.0.1:$HPORT/v1/chat/completions")
@@ -99,6 +118,10 @@ corrupt)
 missing)
     grep -q "netload: manifest: HTTP status not 200" "$log" && ! grep -q "netload: loaded" "$log" &&
         grep -q "HTTP server listening" "$log" && ok=1 ;;
+stream)
+    cat "$OUT/stream-load.txt" | sed 's/^/  /'
+    echo "  stream: $(grep -c '"content"' "$OUT/stream.txt") chunks, still running when the load ended: $running"
+    grep -q 'data: \[DONE\]' "$OUT/stream.txt" && (( lrc == 0 && running == 1 )) && ok=1 ;;
 esac
 grep -E "fetch: [0-9]+ bytes in" "$log" | tr -d '\r' | sed 's/^/  /'
 (( ok )) && { echo "PASS ($mode)${reply:+: ${reply:0:160}}"; exit 0; }

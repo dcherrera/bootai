@@ -1,7 +1,7 @@
 /*
  * http_server.c — Minimal HTTP/1.0 server for BootAI
  *
- * Listens on a TCP port, accepts one connection at a time,
+ * Listens on a TCP port; on the custom stack serves several connections at once,
  * parses HTTP requests, routes to API handlers, and sends responses.
  * Uses pre-allocated static buffers (no per-request allocation).
  *
@@ -9,6 +9,8 @@
  */
 
 #include "efi.h"
+#include "ns_net.h"
+#include "model/model.h"
 
 /* Printf (provided by uefi_libc.c) */
 int uefi_printf(const char *fmt, ...);
@@ -20,6 +22,9 @@ int uefi_printf(const char *fmt, ...);
 
 static char g_req_buf[HTTP_REQ_BUF_SIZE];
 static char g_resp_buf[HTTP_RESP_BUF_SIZE];
+static char g_resp_buf_nested[HTTP_RESP_BUF_SIZE];  /* a request served inside a running one */
+static int  g_busy;         /* handlers running: 2 = one nested in another */
+static int  g_cmd_running;  /* an /api/cmd handler is running */
 
 /* ---- Freestanding helpers ---- */
 
@@ -77,7 +82,7 @@ typedef struct {
 } http_response;
 
 void resp_init(http_response *r) {
-    r->buf = g_resp_buf;
+    r->buf = g_busy > 1 ? g_resp_buf_nested : g_resp_buf;
     r->len = 0;
     r->cap = HTTP_RESP_BUF_SIZE;
 }
@@ -285,7 +290,245 @@ static void http_route(http_request *req, http_response *resp) {
                          body, http_strlen(body));
 }
 
-/* ---- Main server loop ---- */
+/* ---- One request, start to finish ---- */
+
+/* Headers in, and the body too unless the route streams it itself
+ * (/api/update reads its own body). 1 = ready, 0 = need more. */
+static int http_request_ready(const char *buf, int len) {
+    int hdr_end = -1;
+    for (int i = 0; i + 3 < len; i++) {
+        if (buf[i] == '\r' && buf[i+1] == '\n' && buf[i+2] == '\r' && buf[i+3] == '\n') {
+            hdr_end = i;
+            break;
+        }
+    }
+    if (hdr_end < 0) return len >= HTTP_REQ_BUF_SIZE - 1;
+    http_request req;
+    if (!http_parse_request(buf, len, &req)) return 1;
+    if (req.path_len == 11 && http_strncmp(req.path, "/api/update", 11) == 0) return 1;
+    if (req.content_length <= 0) return 1;
+    return len - (hdr_end + 4) >= req.content_length || len >= HTTP_REQ_BUF_SIZE - 1;
+}
+
+/* The request line, into the log only: printing to the screen per request
+ * costs tens of ms on a real console (the first byte waited on it) */
+static void http_log_request(const http_request *req) {
+    char line[96];
+    int n = 0;
+    line[n++] = ' ';
+    line[n++] = ' ';
+    for (int i = 0; i < req->method_len && i < 8; i++) line[n++] = req->method[i];
+    line[n++] = ' ';
+    for (int i = 0; i < req->path_len && i < 64; i++) line[n++] = req->path[i];
+    line[n++] = '\r';
+    line[n++] = '\n';
+    line[n] = '\0';
+    efi_log_ascii(line);
+}
+
+static void http_handle(tcp4_conn_t *client, char *buf, int len) {
+    buf[len] = '\0';
+    http_request req;
+    http_response resp;
+    int parsed = http_parse_request(buf, len, &req);
+    int is_cmd = parsed && req.path_len == 8 && http_strncmp(req.path, "/api/cmd", 8) == 0;
+    if (is_cmd) g_cmd_running = 1;
+    if (parsed) http_log_request(&req);
+
+    if (parsed && req.path_len == 11 && http_strncmp(req.path, "/api/update", 11) == 0) {
+        mgmt_handle_update(client, req.auth_header, req.auth_header_len,
+                           req.body, req.body_len, req.content_length);
+    } else if (parsed && req.method_len == 4 && http_strncmp(req.method, "POST", 4) == 0 &&
+               req.path_len == 20 && http_strncmp(req.path, "/v1/chat/completions", 20) == 0 &&
+               req.body_len > 0 && api_has_stream_true(req.body, req.body_len)) {
+        api_chat_completions_stream(req.body, req.body_len, client);
+    } else {
+        if (parsed) {
+            http_route(&req, &resp);
+        } else {
+            const char *body = "{\"error\":\"bad request\"}";
+            http_format_response(&resp, 400, "Bad Request", "application/json",
+                                 body, http_strlen(body));
+        }
+        tcp4_send(client, resp.buf, (UINTN)resp.len);
+    }
+    tcp4_close(client);
+    if (is_cmd) g_cmd_running = 0;
+
+    /* Pending reboot (from API "reboot" command) */
+    if (g_reboot_pending) efi_reboot();
+}
+
+/* ---- Custom stack: many connections, one request each ---- */
+
+/* Pool slots the server takes; the rest stay free for other listeners (SSH) */
+#define HTTP_SLOTS     (NS_TCP_POOL - 2)
+#define HTTP_READ_MS   10000   /* a request must arrive within this */
+
+typedef struct {
+    tcp4_conn_t conn;
+    int         used;
+    int         len;
+    int         ready;      /* whole request in, waiting for its turn */
+    uint64_t    t0;
+    char        buf[HTTP_REQ_BUF_SIZE];
+} http_slot;
+
+static http_slot g_slots[HTTP_SLOTS];
+static uint16_t  g_serve_port;   /* 0 = not serving on the custom stack */
+static int       g_in_pump;
+
+/* While a /v1 request runs (it calls ba_http_pump between tokens), only
+ * requests that leave the model and the busy handler's buffers alone */
+static int http_nested_ok(const char *buf, int len) {
+    http_request req;
+    if (!http_parse_request(buf, len, &req)) return 1;   /* a 400 is safe */
+    /* /api/cmd and /api/log share one output buffer: none while an /api/cmd runs */
+    if (g_cmd_running && req.path_len >= 5 && http_strncmp(req.path, "/api/", 5) == 0) return 0;
+    if (req.method_len == 3 && http_strncmp(req.method, "GET", 3) == 0) return 1;
+    if (req.method_len == 7 && http_strncmp(req.method, "OPTIONS", 7) == 0) return 1;
+    if (req.method_len == 4 && http_strncmp(req.method, "POST", 4) == 0 &&
+        req.path_len == 8 && http_strncmp(req.path, "/api/cmd", 8) == 0)
+        return mgmt_cmd_ok_nested(req.body, req.body_len);
+    return 0;
+}
+
+/* Accept into free slots, read what has come in, run ready requests.
+ * nested: called from inside a handler; requests it must not run wait. */
+static int http_pump(int nested) {
+    int did = 0;
+    for (int i = 0; i < HTTP_SLOTS; i++) {
+        http_slot *s = &g_slots[i];
+        if (s->used) continue;
+        ns_tcp_conn *c = ns_tcp_accept(g_serve_port);
+        if (!c) break;
+        s->conn.tcp4 = 0;
+        s->conn.child_handle = 0;
+        s->conn.ns_port = 0;
+        s->conn.ns_conn = c;
+        s->used = 1;
+        s->len = 0;
+        s->ready = 0;
+        s->t0 = ns_now_ms();
+        did = 1;
+    }
+
+    for (int i = 0; i < HTTP_SLOTS; i++) {
+        http_slot *s = &g_slots[i];
+        if (!s->used || !s->conn.ns_conn) continue;   /* free, or running */
+        if (!s->ready) {
+            int n = ns_tcp_read(s->conn.ns_conn, s->buf + s->len, HTTP_REQ_BUF_SIZE - 1 - s->len);
+            if (n > 0) { s->len += n; did = 1; }
+            if (n > 0 || s->len > 0) s->ready = http_request_ready(s->buf, s->len);
+            if (!s->ready && (n < 0 || ns_now_ms() - s->t0 > HTTP_READ_MS)) {
+                /* peer gone or too slow: answer what came in, else just close */
+                if (s->len > 0 && n == NS_TCP_EOF) s->ready = 1;
+                else { tcp4_close(&s->conn); s->used = 0; did = 1; continue; }
+            }
+        }
+        if (!s->ready) continue;
+        if (nested && !http_nested_ok(s->buf, s->len)) continue;
+        /* the slot is out of the loop while it runs, so a nested pump skips it */
+        http_slot *run = s;
+        tcp4_conn_t conn = run->conn;
+        run->conn.ns_conn = 0;
+        g_busy++;
+        http_handle(&conn, run->buf, run->len);
+        g_busy--;
+        run->used = 0;
+        did = 1;
+    }
+    return did;
+}
+
+void ba_http_pump(void) {
+    if (!g_serve_port || !g_busy || g_in_pump) return;
+    g_in_pump = 1;
+    ns_poll();
+    http_pump(1);
+    g_in_pump = 0;
+}
+
+static void http_serve_ns(uint16_t port) {
+    if (ns_tcp_listen(port, NS_TCP_BACKLOG) != 0) {
+        efi_print_ascii("  ERROR: failed to start listener\r\n");
+        return;
+    }
+    for (int i = 0; i < HTTP_SLOTS; i++) g_slots[i].used = 0;
+    g_serve_port = port;
+    ba_model_yield = ba_http_pump;   /* /api and /health between layers of a generation */
+    efi_print_ascii("  HTTP server listening. Press any key to stop.\r\n");
+
+    uint64_t next_key = 0;
+    for (;;) {
+        uint64_t now = ns_now_ms();
+        if (now >= next_key) {
+            next_key = now + 50;
+            EFI_INPUT_KEY key;
+            if (efi_read_key(&key) == EFI_SUCCESS) {
+                efi_print_ascii("\r\n  Stopping server...\r\n");
+                break;
+            }
+            ba_mdns_poll();
+        }
+        ns_poll();
+        if (!http_pump(0)) gBS->Stall(20);
+    }
+
+    for (int i = 0; i < HTTP_SLOTS; i++)
+        if (g_slots[i].used && g_slots[i].conn.ns_conn) tcp4_close(&g_slots[i].conn);
+    ns_tcp_unlisten(port);
+    g_serve_port = 0;
+    ba_model_yield = 0;
+    efi_print_ascii("  Server stopped.\r\n");
+}
+
+/* ---- Firmware TCP4 (UEFI IP stack): one connection at a time ---- */
+
+static void http_serve_uefi(uint16_t port) {
+    tcp4_conn_t listener;
+    EFI_STATUS status = tcp4_listen(port, &listener);
+    if (status != EFI_SUCCESS) {
+        efi_print_ascii("  ERROR: failed to start listener\r\n");
+        return;
+    }
+
+    efi_print_ascii("  HTTP server listening. Press any key to stop.\r\n");
+
+    for (;;) {
+        EFI_INPUT_KEY key;
+        if (efi_read_key(&key) == EFI_SUCCESS) {
+            efi_print_ascii("\r\n  Stopping server...\r\n");
+            break;
+        }
+
+        /* Poll mDNS responder (non-blocking) */
+        ba_mdns_poll();
+
+        /* Try to accept a connection (500ms timeout) */
+        tcp4_conn_t client;
+        status = tcp4_accept(&listener, &client);
+        if (status == EFI_TIMEOUT) continue;
+        if (status != EFI_SUCCESS) {
+            efi_print_ascii("  Accept error, retrying...\r\n");
+            gBS->Stall(500000);
+            continue;
+        }
+
+        int total_read = 0;
+        while (total_read < HTTP_REQ_BUF_SIZE - 1) {
+            INTN got = tcp4_recv(&client, g_req_buf + total_read,
+                                 (UINTN)(HTTP_REQ_BUF_SIZE - 1 - total_read));
+            if (got <= 0) break;
+            total_read += (int)got;
+            if (http_request_ready(g_req_buf, total_read)) break;
+        }
+        http_handle(&client, g_req_buf, total_read);
+    }
+
+    tcp4_close(&listener);
+    efi_print_ascii("  Server stopped.\r\n");
+}
 
 void ba_http_serve(uint16_t port) {
     efi_print_ascii("  Starting HTTP server on port ");
@@ -300,162 +543,6 @@ void ba_http_serve(uint16_t port) {
     efi_print_ascii(port_str);
     efi_print_ascii("...\r\n");
 
-    /* Create listening socket */
-    tcp4_conn_t listener;
-    EFI_STATUS status = tcp4_listen(port, &listener);
-    if (status != EFI_SUCCESS) {
-        efi_print_ascii("  ERROR: failed to start listener\r\n");
-        return;
-    }
-
-    efi_print_ascii("  HTTP server listening. Press any key to stop.\r\n");
-
-    /* Server loop */
-    for (;;) {
-        /* Check for keypress to stop server */
-        EFI_INPUT_KEY key;
-        EFI_STATUS key_status = efi_read_key(&key);
-        if (key_status == EFI_SUCCESS) {
-            efi_print_ascii("\r\n  Stopping server...\r\n");
-            break;
-        }
-
-        /* Poll mDNS responder (non-blocking) */
-        ba_mdns_poll();
-
-        /* Try to accept a connection (500ms timeout) */
-        tcp4_conn_t client;
-        status = tcp4_accept(&listener, &client);
-        if (status == EFI_TIMEOUT) {
-            continue; /* No connection — loop back and check for keypress */
-        }
-        if (status != EFI_SUCCESS) {
-            efi_print_ascii("  Accept error, retrying...\r\n");
-            gBS->Stall(500000);
-            continue;
-        }
-
-        /* Read the full HTTP request */
-        int total_read = 0;
-        int headers_done = 0;
-        int content_length = -1;
-        int body_start = 0;
-        int streaming_handled = 0;
-
-        while (total_read < HTTP_REQ_BUF_SIZE - 1) {
-            INTN got = tcp4_recv(&client, g_req_buf + total_read,
-                                  (UINTN)(HTTP_REQ_BUF_SIZE - 1 - total_read));
-            if (got <= 0) break;
-            total_read += (int)got;
-            g_req_buf[total_read] = '\0';
-
-            /* Check if we've received all headers */
-            if (!headers_done) {
-                for (int i = 0; i + 3 < total_read; i++) {
-                    if (g_req_buf[i] == '\r' && g_req_buf[i+1] == '\n' &&
-                        g_req_buf[i+2] == '\r' && g_req_buf[i+3] == '\n') {
-                        headers_done = 1;
-                        body_start = i + 4;
-
-                        /* Extract Content-Length from headers */
-                        for (int j = 0; j < i; j++) {
-                            if ((g_req_buf[j] == 'C' || g_req_buf[j] == 'c') &&
-                                j + 16 <= i &&
-                                (http_strncmp(g_req_buf + j, "Content-Length: ", 16) == 0 ||
-                                 http_strncmp(g_req_buf + j, "content-length: ", 16) == 0)) {
-                                content_length = http_atoi(g_req_buf + j + 16);
-                                break;
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-
-            /* Once headers are done, check for streaming endpoints */
-            if (headers_done) {
-                http_request hdr_req;
-                if (http_parse_request(g_req_buf, total_read, &hdr_req) &&
-                    hdr_req.path_len == 11 &&
-                    http_strncmp(hdr_req.path, "/api/update", 11) == 0) {
-                    /* Streaming endpoint — hand off to handler */
-                    efi_print_ascii("  POST /api/update\r\n");
-                    int body_bytes = total_read - body_start;
-                    mgmt_handle_update(&client, hdr_req.auth_header,
-                                       hdr_req.auth_header_len,
-                                       g_req_buf + body_start,
-                                       body_bytes, content_length);
-                    streaming_handled = 1;
-                    break;
-                }
-
-                /* Streaming chat completions — detect before waiting for full body */
-                if (hdr_req.method_len == 4 &&
-                    http_strncmp(hdr_req.method, "POST", 4) == 0 &&
-                    hdr_req.path_len == 20 &&
-                    http_strncmp(hdr_req.path, "/v1/chat/completions", 20) == 0 &&
-                    hdr_req.body_len > 0 &&
-                    api_has_stream_true(hdr_req.body, hdr_req.body_len)) {
-                    /* Wait for full body before streaming */
-                    int body_received = total_read - body_start;
-                    if (content_length > 0 && body_received < content_length) {
-                        /* Not enough body yet — keep reading */
-                    } else {
-                        efi_print_ascii("  POST /v1/chat/completions (stream)\r\n");
-                        api_chat_completions_stream(hdr_req.body, hdr_req.body_len,
-                                                     &client);
-                        streaming_handled = 1;
-                        break;
-                    }
-                }
-
-                /* Normal request: wait for full body */
-                if (content_length <= 0) break; /* No body expected */
-                int body_received = total_read - body_start;
-                if (body_received >= content_length) break; /* Full body received */
-            }
-        }
-
-        if (streaming_handled) {
-            tcp4_close(&client);
-            if (g_reboot_pending) efi_reboot();
-            continue;
-        }
-
-        /* Parse and route */
-        http_request req;
-        http_response resp;
-
-        if (http_parse_request(g_req_buf, total_read, &req)) {
-            /* Log the request */
-            efi_print_ascii("  ");
-            for (int i = 0; i < req.method_len && i < 8; i++) {
-                CHAR16 ch[2] = { (CHAR16)(unsigned char)req.method[i], 0 };
-                efi_print(ch);
-            }
-            efi_print_ascii(" ");
-            for (int i = 0; i < req.path_len && i < 64; i++) {
-                CHAR16 ch[2] = { (CHAR16)(unsigned char)req.path[i], 0 };
-                efi_print(ch);
-            }
-            efi_print_ascii("\r\n");
-
-            http_route(&req, &resp);
-        } else {
-            const char *body = "{\"error\":\"bad request\"}";
-            http_format_response(&resp, 400, "Bad Request", "application/json",
-                                 body, http_strlen(body));
-        }
-
-        /* Send response and close */
-        tcp4_send(&client, resp.buf, (UINTN)resp.len);
-        tcp4_close(&client);
-
-        /* Check for pending reboot (from API "reboot" command) */
-        if (g_reboot_pending) efi_reboot();
-    }
-
-    /* Clean up listener */
-    tcp4_close(&listener);
-    efi_print_ascii("  Server stopped.\r\n");
+    if (ns_is_ready()) http_serve_ns(port);
+    else http_serve_uefi(port);
 }

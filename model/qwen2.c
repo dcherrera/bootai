@@ -248,6 +248,7 @@ float* ba_qwen_forward(ba_model *m, int token) {
     /* Step 2: Transformer layers */
     for (int layer = 0; layer < cfg->n_layers; layer++) {
         ba_layer_weights *lw = &m->layers[layer];
+        if (ba_model_yield) ba_model_yield();
 
         /* 2a: RMSNorm (pre-attention) */
         fast_rms_norm(ws->x, lw->ln1_w, ws->ln_buf, c, cfg->rms_eps);

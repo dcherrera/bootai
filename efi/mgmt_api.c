@@ -149,6 +149,21 @@ static const char *mgmt_json_get_cmd(const char *json, int json_len, int *out_le
     return 0;
 }
 
+/* Commands that leave the model, the net stack and the busy handler alone,
+ * so they may run while a /v1 request is generating (ba_http_pump) */
+int mgmt_cmd_ok_nested(const char *body, int body_len) {
+    static const char *const ok[] = {
+        "meminfo", "memmap", "mpinfo", "netinfo", "netstat", "models",
+        "rtl8111", "e1000e", "iwn", "reboot",
+    };
+    int len;
+    const char *cmd = mgmt_json_get_cmd(body, body_len, &len);
+    if (!cmd) return 1;   /* answered with an error, nothing runs */
+    for (unsigned i = 0; i < sizeof(ok) / sizeof(ok[0]); i++)
+        if (mgmt_strlen(ok[i]) == len && mgmt_strncmp(cmd, ok[i], len) == 0) return 1;
+    return 0;
+}
+
 /* ---- Extract query parameter value ---- */
 
 static int mgmt_query_get_int(const char *query, int query_len,
