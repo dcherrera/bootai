@@ -127,4 +127,3 @@ This includes VS Code extensions (Continue, Cline), desktop apps (Jan, LM Studio
 | `efi/http_server.c` | HTTP server, request parsing, routing |
 | `efi/api.c` | `/v1/models` and `/v1/chat/completions` handlers |
 | `efi/net.c` | TCP4 listen/accept |
-| `docs/architecture/http-server.md` | Server architecture details |

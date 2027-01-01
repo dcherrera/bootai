@@ -105,7 +105,7 @@ make run
 make usb DISK=/dev/diskN
 ```
 
-QEMU networking needs an EDK2 build of OVMF with `NETWORK_IP4_ENABLE=TRUE`. The OVMF bundled with the `qemu` formula boots fine but has no network stack — see `docs/architecture/networking.md`.
+QEMU networking needs an EDK2 build of OVMF with `NETWORK_IP4_ENABLE=TRUE`. The OVMF bundled with the `qemu` formula boots fine but has no network stack.
 
 ## Project Structure
 
