@@ -1,0 +1,12 @@
+#!ipxe
+# Embedded in undionly.kpxe (build_ipxe.sh). The firmware's PXE ROM TFTPs
+# undionly.kpxe; this script then gets a lease over the same NIC and chains
+# the boot script from the same TFTP server. Retries forever, so a boot
+# server that is down just delays the boot.
+:retry
+dhcp || goto wait
+chain tftp://${next-server}/bootai.ipxe || goto wait
+:wait
+echo bootai: retry in 5 s
+sleep 5
+goto retry

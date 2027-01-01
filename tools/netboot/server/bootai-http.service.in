@@ -1,0 +1,14 @@
+[Unit]
+Description=BootAI netboot files (static HTTP on the boot link)
+After=network-online.target @DHCP_UNIT@
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/busybox httpd -f -p @SERVER_IP@:@PORT@ -h @ROOT@/http
+User=@USER@
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
