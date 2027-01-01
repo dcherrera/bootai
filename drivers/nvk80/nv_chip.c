@@ -52,6 +52,7 @@ int nv_wr_allowed(uint32_t off) {
     if (off == NV_PMC_ENABLE || off == NV_PMC_UNK260) return 1;
     if (nv_pgob_reg(off)) return 1;   /* the power-gate override (nv_pgob.c) */
     if (nv_pramin_reg(off)) return 1;  /* VRAM through PRAMIN (nv_vram.c) */
+    if (nv_fifo_reg(off)) return 1;    /* MMU, PFIFO, channels (nv_mmu.c, nv_fifo.c) */
     if (off == NV_RING_COMMAND_DATA || off == NV_RING_COMMAND || off == NV_RING_0x120060 ||
         off == NV_RING_SYS_DECODE) return 1;
     if (off >= NV_FECS && off < NV_FECS + 0x1000u) return 1;

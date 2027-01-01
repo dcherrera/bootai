@@ -48,7 +48,7 @@ void nv_put_dec(uint64_t v) {
 }
 
 void nv_put_size(uint64_t bytes) {
-    /* no table of string pointers: BootAI applies no relocations (efi/reloc.c) */
+    /* no table of string pointers: the driver needs no relocations (make check-nvk80-got) */
     static const char unit[] = " KMGT";
     int k = 0;
     while (k < 4 && bytes >= 1024 && (bytes & 1023) == 0) {
@@ -769,6 +769,16 @@ int nv_cmd(const char *s) {
         nv_cmd_vram(die, a.n > 2, (uint32_t)mb);
         return 0;
     }
+    if (is(&a, 0, "mmu") && die >= 0 && a.n == 2) {
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_mmu(die);
+        return 0;
+    }
+    if (is(&a, 0, "fifo") && die >= 0 && (a.n == 2 || is(&a, 2, "init") || is(&a, 2, "test"))) {
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_fifo(die, a.n > 2 ? a.w[2] : "");
+        return 0;
+    }
     if (is(&a, 0, "falcon") && die >= 0 && (a.n == 2 || is(&a, 2, "probe") || is(&a, 2, "ctxctl"))) {
         nv_cmd_falcon(die, a.n > 2 ? a.w[2] : "");
         return 0;
@@ -798,6 +808,7 @@ int nv_cmd(const char *s) {
             "         gpu cfg N | gpu rd N OFF [COUNT] | gpu decode N on\r\n"
             "         gpu wr N OFF VAL | gpu gr N [on|off|reset|pgob] | gpu ring N [start] | gpu falcon N [probe|ctxctl]\r\n"
             "         gpu falcon N dump fecs|gpcI imem|dmem OFF COUNT\r\n"
-            "         gpu devinit N [parse|run [trace]] | gpu vram N [test [MB]]\r\n");
+            "         gpu devinit N [parse|run [trace]] | gpu vram N [test [MB]]\r\n"
+            "         gpu mmu N | gpu fifo N [init|test]\r\n");
     return -1;
 }

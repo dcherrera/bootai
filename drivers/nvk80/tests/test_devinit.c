@@ -153,7 +153,7 @@ static void test_vram(void) {
     int n;
     CHECK(nv_vram_mb(&g_nv.gpu[0], fbp, &n) == 4 && n == 3 && fbp[1] == 0, "size: enabled FBPs only");
     CHECK(!nv_wr_allowed(0x6ffffc) && nv_wr_allowed(0x700000) && nv_wr_allowed(0x7ffffc) &&
-          !nv_wr_allowed(0x800000) && nv_wr_allowed(0x001700), "PRAMIN window and 0x1700 allowed, no more");
+          !nv_pramin_reg(0x800000) && nv_wr_allowed(0x001700), "PRAMIN window and 0x1700 allowed, no more");
 
     nv_vram_result r;
     CHECK(nv_vram_test(&g_nv.gpu[0], 2, &r) == 0 && r.errors == 0 && r.mb == 4 && r.dense_mb == 2,

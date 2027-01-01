@@ -191,6 +191,20 @@ void nv_cfg_wr32(int bus, int dev, int fn, int off, uint32_t v) {
 }
 
 static uint32_t g_vram[(FAKE_VRAM_MB << 20) / 4];
+static uint64_t g_gen, g_page_gen[FAKE_VRAM_MB << 8];   /* host (PRAMIN) writes, per 4 KB page */
+static uint32_t g_entry_gen[FAKE_VRAM_MB << 17];        /* ... and per 8-byte table entry */
+
+uint32_t fake_vram_rd(uint64_t pa) { return pa < ((uint64_t)FAKE_VRAM_MB << 20) ? g_vram[pa / 4] : 0xFFFFFFFFu; }
+void fake_vram_wr(uint64_t pa, uint32_t v) { if (pa < ((uint64_t)FAKE_VRAM_MB << 20)) g_vram[pa / 4] = v; }
+uint64_t fake_vram_gen(void) { return g_gen; }
+uint64_t fake_vram_page_gen(uint64_t pa) { return pa < ((uint64_t)FAKE_VRAM_MB << 20) ? g_page_gen[pa >> 12] : 0; }
+uint64_t fake_vram_entry_gen(uint64_t pa) { return pa < ((uint64_t)FAKE_VRAM_MB << 20) ? g_entry_gen[pa >> 3] : 0; }
+
+uint32_t fake_get_reg(int die, uint32_t off) {
+    const fake_die *x = &fake.die[die];
+    for (int i = 0; i < x->nregs; i++) if (x->reg_off[i] == off) return x->reg_val[i];
+    return 0;
+}
 
 /* die 0's PRAMIN window: the VRAM word behind BAR0 offset off, 0 if off is not in it */
 static uint32_t *vram_word(int d, uint32_t off, uint64_t *at) {
@@ -226,6 +240,7 @@ uint32_t nv_phys_rd32(uint64_t addr) {
         uint32_t *w = vram_word(d, off, &va);
         if (w) return *w ^ (va == fake.flip_addr ? fake.flip_mask : 0);
         uint32_t gv;
+        if (d == 0 && fake.fifo && fake_fifo_rd(off, &gv)) return gv;
         if (d == 0 && fake_gr_rd(off, &gv)) return gv;
         for (int i = 0; i < x->nregs; i++)
             if (x->reg_off[i] == off) return x->reg_val[i];
@@ -243,7 +258,15 @@ void nv_phys_wr32(uint64_t addr, uint32_t v) {
         fake.phys_writes++;
         uint64_t va;
         uint32_t *w = vram_word(d, off, &va);
-        if (w) { *w = v; return; }
+        if (w) {
+            *w = v;
+            if (va < ((uint64_t)FAKE_VRAM_MB << 20)) {
+                g_page_gen[va >> 12] = ++g_gen;
+                g_entry_gen[va >> 3] = (uint32_t)g_gen;
+            }
+            return;
+        }
+        if (d == 0 && fake.fifo && fake_fifo_wr(off, v)) return;
         if (d == 0 && fake_gr_wr(off, v)) return;
         fake_set_reg(d, off, v);
         return;
