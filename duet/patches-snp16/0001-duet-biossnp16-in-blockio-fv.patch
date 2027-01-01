@@ -1,0 +1,26 @@
+diff --git a/OpenDuetPkg.dsc b/OpenDuetPkg.dsc
+index 90a8194..b7012ec 100644
+--- a/OpenDuetPkg.dsc
++++ b/OpenDuetPkg.dsc
+@@ -225,6 +225,7 @@
+ 
+   # BiosBootBlock Support
+   OpenCorePkg/Legacy/BootPlatform/BlockIoDxe/BlockIoDxe.inf
++OpenCorePkg/Legacy/BootPlatform/BiosSnp16Dxe/BiosSnp16Dxe.inf
+ 
+   # ISA Support
+   OvmfPkg/SioBusDxe/SioBusDxe.inf
+diff --git a/OpenDuetPkg.fdf b/OpenDuetPkg.fdf
+index 4288f1f..427585d 100644
+--- a/OpenDuetPkg.fdf
++++ b/OpenDuetPkg.fdf
+@@ -53,6 +53,9 @@
+   # BIOS Block I/O
+   INF OpenCorePkg/Legacy/BootPlatform/BlockIoDxe/BlockIoDxe.inf
+ 
++  # SNP over the NIC option ROM's UNDI (BootAI netboot)
++INF OpenCorePkg/Legacy/BootPlatform/BiosSnp16Dxe/BiosSnp16Dxe.inf
++
+ [Rule.Common.DXE_CORE]
+   FILE DXE_CORE = $(NAMED_GUID) {
+     UE           UE                      $(INF_OUTPUT)/$(MODULE_NAME).efi

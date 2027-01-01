@@ -11,9 +11,11 @@
 # read of memdisk's RAM disk from DUET's thunk never returns (1-4 blocks work).
 #
 # Usage: duet/build_duet.sh [OUTDIR]     (default build/duet)
+#        SNP16=1 duet/build_duet.sh      also put BiosSnp16 (duet/BiosSnp16Dxe: SNP over
+#                                        the NIC option ROM's UNDI) into the firmware volume
 # macOS: needs the Command Line Tools and nasm; mtoc and iasl are fetched into
 # OUTDIR/tools (never installed system-wide). Linux: needs nasm, iasl, uuid-dev.
-# Output: OUTDIR/bootX64-blockio; copy it to duet/ after testing.
+# Output: OUTDIR/bootX64-blockio (or -snp16); copy it to duet/ after testing.
 set -eu
 
 OC_REPO=https://github.com/acidanthera/OpenCorePkg.git
@@ -53,8 +55,17 @@ git -C "$src" checkout -q -f "$OC_COMMIT"
 for p in "$here"/patches/*.patch; do
     git -C "$src" apply "$p"
 done
+name=bootX64-blockio
+if [ "${SNP16:-0}" = "1" ]; then
+    rm -rf "$src/Legacy/BootPlatform/BiosSnp16Dxe"
+    cp -R "$here/BiosSnp16Dxe" "$src/Legacy/BootPlatform/BiosSnp16Dxe"
+    for p in "$here"/patches-snp16/*.patch; do
+        git -C "$src" apply "$p"
+    done
+    name=bootX64-blockio-snp16
+fi
 
 (cd "$src" && TARGETS=RELEASE ARCHS=X64 ./build_duet.tool)
-cp "$src/UDK/Build/OpenDuetPkg/RELEASE_XCODE5/X64/boot-blockio" "$out/bootX64-blockio" 2>/dev/null ||
-    cp "$src"/UDK/Build/OpenDuetPkg/RELEASE_*/X64/boot-blockio "$out/bootX64-blockio"
-shasum -a 256 "$out/bootX64-blockio" 2>/dev/null || sha256sum "$out/bootX64-blockio"
+cp "$src/UDK/Build/OpenDuetPkg/RELEASE_XCODE5/X64/boot-blockio" "$out/$name" 2>/dev/null ||
+    cp "$src"/UDK/Build/OpenDuetPkg/RELEASE_*/X64/boot-blockio "$out/$name"
+shasum -a 256 "$out/$name" 2>/dev/null || sha256sum "$out/$name"

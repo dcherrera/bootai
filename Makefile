@@ -20,7 +20,7 @@ CFLAGS += -DDEBUG_REMOTE
 endif
 
 # Phase 1: EFI layer only (console + input + memory)
-EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c
+EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_snp.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c
 
 # Phase 3: UEFI libc shim (malloc/printf via UEFI Boot Services)
 LIBC_SRC  = efi/uefi_libc.c
@@ -52,7 +52,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-qemu-rtl8139
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-qemu-rtl8139
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -270,6 +270,13 @@ test-rtl8111: $(RTL8111_TEST_SRC) rtl8111/rtl8111.h rtl8111/rtl8111_internal.h r
 	mkdir -p build/test
 	cc -std=c11 -Wall -Wextra -Werror -O1 -fshort-wchar -I . -o build/test/test_rtl8111 $(RTL8111_TEST_SRC)
 	./build/test/test_rtl8111
+
+# ns_* over a firmware SNP (efi/ns_snp.c) against a fake SNP (test/host/ns_snp/)
+test-ns-snp: efi/ns_snp.c test/host/ns_snp/test_ns_snp.c efi/ns_net.h efi/efi.h
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -fshort-wchar -I . -I efi -o build/test/test_ns_snp \
+	   test/host/ns_snp/test_ns_snp.c efi/ns_snp.c
+	./build/test/test_ns_snp
 
 # rtl8111 in headless QEMU (rtl8139 C+): takes the NIC, skips it when a firmware driver owns it,
 # sends ARP, gets a DHCP lease and serves HTTP + the management API; e1000e boots unchanged

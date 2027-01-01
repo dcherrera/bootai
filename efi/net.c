@@ -268,6 +268,19 @@ EFI_STATUS efi_net_init(void) {
                 return EFI_DEVICE_ERROR;
             }
 
+            /* A firmware SNP with no IP stack (DUET BiosSnp16 over the NIC
+             * ROM's UNDI, or a bare UEFI UNDI driver) */
+            snp = ns_snp_find();
+            if (snp) {
+                efi_print_ascii("  No UEFI IP stack — using firmware SNP\r\n");
+                if (ns_init_snp(snp) == 0 && ns_dhcp_run() == 0) {
+                    net_available = 1;
+                    return EFI_SUCCESS;
+                }
+                efi_print_ascii("  Firmware SNP: bring-up or DHCP failed\r\n");
+                return EFI_DEVICE_ERROR;
+            }
+
             efi_print_ascii("  IP4Config2 not found\r\n");
             return status;
         }
