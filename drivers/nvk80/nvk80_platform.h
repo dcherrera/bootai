@@ -24,5 +24,8 @@ int      nv_has_handle(int bus, int dev, int fn);
 int      nv_handle_rom(int bus, int dev, int fn, const uint8_t **rom, uint64_t *size);
 int      nv_handle_bar(int bus, int dev, int fn, int idx, uint64_t *base, uint64_t *len, int *io);
 void    *nv_alloc(size_t n);
+/* Memory the GPU may DMA to and from (bus mastering): page-aligned, physically contiguous, never
+ * freed; *phys is the address the device uses (identity under UEFI). 0 = none. */
+void    *nv_dma_alloc(size_t n, uint64_t *phys);
 void     nv_puts(const char *s);
 void     nv_sha256(const void *data, uint64_t n, uint8_t out[32]);

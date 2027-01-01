@@ -11,6 +11,9 @@
  *   - a pending, enabled channel on a committed runlist runs only if the runlist's engine is out of
  *     reset (PMC_ENABLE bit from PTOP): it fetches GPFIFO entries, runs the host methods
  *     (SET_OBJECT, SEMAPHOREA-D release) and writes GP_GET back to USERD and RAMFC;
+ *   - KEPLER_DMA_COPY_A (0xa0b5) on CE0's runlist copies by physical address between VRAM and DMA
+ *     buffers (nv_dma_alloc); a host side without bus mastering on the die and every bridge above
+ *     it is a master abort (nothing copied), then the one-word semaphore release;
  *   - a bind without BAR1's USERD snoop set up (0x1704, 0x2254) is a bind error
  *     (SNOOP_WITHOUT_BAR1, nouveau's enum name) [inferred: not provoked on the die].
  */
@@ -34,7 +37,10 @@ typedef struct {
     int      enabled[FAKE_CHAN], pending[FAKE_CHAN], binds[FAKE_CHAN];
     uint32_t gp_put[FAKE_CHAN];         /* as loaded at bind */
     uint32_t klass[FAKE_CHAN][8];       /* SET_OBJECT per subchannel */
-    int      releases, memreq, method_err, preempts;
+    int      releases, memreq, method_err, preempts, gpptr_err;
+    int      ce_copies, ce_err, ce_aborts;   /* the copy engine (class 0xa0b5 on CE0's runlist) */
+    uint64_t ce_bytes;
+    uint64_t ce_flip_addr;                  /* a VRAM word the copy engine reads with bit 0 flipped (0 = none) */
     uint32_t last_mthd, last_data;
 } fake_fifo_t;
 

@@ -779,6 +779,16 @@ int nv_cmd(const char *s) {
         nv_cmd_fifo(die, a.n > 2 ? a.w[2] : "");
         return 0;
     }
+    if (is(&a, 0, "ce") && die >= 0 && (is(&a, 2, "test") || is(&a, 2, "vram")) && a.n <= 4) {
+        uint64_t mb = 0;
+        if (a.n == 4 && (num(&a, 3, &mb) != 0 || mb == 0 || mb > 0x10000u)) {
+            nv_puts("  gpu: ce N test|vram [MB]\r\n");
+            return 0;
+        }
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_ce(die, a.w[2], (uint32_t)mb);
+        return 0;
+    }
     if (is(&a, 0, "falcon") && die >= 0 && (a.n == 2 || is(&a, 2, "probe") || is(&a, 2, "ctxctl"))) {
         nv_cmd_falcon(die, a.n > 2 ? a.w[2] : "");
         return 0;
@@ -809,6 +819,6 @@ int nv_cmd(const char *s) {
             "         gpu wr N OFF VAL | gpu gr N [on|off|reset|pgob] | gpu ring N [start] | gpu falcon N [probe|ctxctl]\r\n"
             "         gpu falcon N dump fecs|gpcI imem|dmem OFF COUNT\r\n"
             "         gpu devinit N [parse|run [trace]] | gpu vram N [test [MB]]\r\n"
-            "         gpu mmu N | gpu fifo N [init|test]\r\n");
+            "         gpu mmu N | gpu fifo N [init|test] | gpu ce N test|vram [MB]\r\n");
     return -1;
 }

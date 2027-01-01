@@ -10,6 +10,7 @@
 fake_fifo_t fake_fifo;
 
 static uint32_t sem_a[FAKE_CHAN], sem_b[FAKE_CHAN], sem_c[FAKE_CHAN];
+static uint32_t ce_reg[FAKE_CHAN][0x120];   /* copy-engine methods 0x100..0x57c, by (m - 0x100) / 4 */
 
 /* PTOP as a K80's dies report it: GR runlist 0, CE0 4, CE1 5, CE2 0 */
 static const uint32_t PTOP[16] = { 0x8006183e, 0x00000003, 0x90828c3e, 0x00000007, 0x94a30e3e,
@@ -22,6 +23,7 @@ void fake_fifo_init(void) {
     memset(sem_a, 0, sizeof(sem_a));
     memset(sem_b, 0, sizeof(sem_b));
     memset(sem_c, 0, sizeof(sem_c));
+    memset(ce_reg, 0, sizeof(ce_reg));
     fake_fifo.mmu_ctrl = 0x00208001u;   /* 64 KB big pages, as devinit leaves it */
     fake_fifo.pbdma_en = 7;
 }
@@ -75,10 +77,49 @@ static int translate(uint64_t inst, uint64_t va, uint64_t *pa) {
 
 static uint64_t inst_of(int c) { return (uint64_t)(fake_fifo.ccsr_inst[c] & 0x0FFFFFFFu) << 12; }
 
+/* KEPLER_DMA_COPY_A by physical address (what nv_ce.c uses): the methods from 0x240 to 0x41c */
+static uint32_t *loc(int target, uint64_t pa, uint64_t len) {   /* host RAM (target 1) */
+    return target == 1 ? (uint32_t *)(void *)fake_dma_ptr(pa, len) : 0;
+}
+
+static void ce_launch(int c, uint32_t d) {
+    uint32_t *r = ce_reg[c];
+#define R(m) r[((m) - 0x100) / 4]
+    uint64_t in = ((uint64_t)(R(0x400) & 0xFFu) << 32) | R(0x404), out = ((uint64_t)(R(0x408) & 0xFFu) << 32) | R(0x40c);
+    uint32_t pin = R(0x410), pout = R(0x414), line = R(0x418), count = (d & 0x200u) ? R(0x41c) : 1;
+    int st = (int)(R(0x260) & 3u), dt = (int)(R(0x264) & 3u);
+    if ((d & 3u) == 0) goto sem;   /* no transfer */
+    if (!(d & 0x1000u) || !(d & 0x2000u) || !(d & 0x80u) || !(d & 0x100u)) { fake_fifo.ce_err++; return; }  /* not ours */
+    if ((st == 1 || dt == 1) && !fake_can_dma(0)) { fake_fifo.ce_err++; fake_fifo.ce_aborts++; return; }    /* master abort */
+    for (uint32_t l = 0; l < count; l++)
+        for (uint32_t o = 0; o < line; o += 4) {
+            uint64_t sa = in + (uint64_t)l * pin + o, da = out + (uint64_t)l * pout + o;
+            uint32_t v;
+            if (st == 0) v = fake_vram_rd(sa) ^ (fake_fifo.ce_flip_addr && sa == fake_fifo.ce_flip_addr ? 1u : 0u);
+            else { uint32_t *p = loc(st, sa, 4); if (!p) { fake_fifo.ce_err++; return; } v = *p; }
+            if (dt == 0) fake_vram_wr(da, v);
+            else { uint32_t *p = loc(dt, da, 4); if (!p) { fake_fifo.ce_err++; return; } *p = v; }
+        }
+    fake_fifo.ce_copies++;
+    fake_fifo.ce_bytes += (uint64_t)line * count;
+sem:
+    if (((d >> 3) & 3u) == 1u) {
+        uint64_t pa, va = ((uint64_t)(R(0x240) & 0xFFu) << 32) | R(0x244);
+        extern int fake_translate(uint64_t inst, uint64_t va, uint64_t *pa);
+        if (fake_translate(inst_of(c), va, &pa) == 0) fake_vram_wr(pa, R(0x248));
+    }
+#undef R
+}
+
 static void method(int c, int subc, uint32_t m, uint32_t d) {
     fake_fifo.last_mthd = m;
     fake_fifo.last_data = d;
-    if (m >= 0x100) { fake_fifo.method_err++; return; }   /* no engine object in this fake */
+    if (m >= 0x100) {
+        if (fake_fifo.klass[c][subc] != 0xa0b5u || fake_fifo.ccsr_runl[c] != 4 || m >= 0x580) { fake_fifo.method_err++; return; }
+        ce_reg[c][(m - 0x100) / 4] = d;
+        if (m == 0x300) ce_launch(c, d);
+        return;
+    }
     switch (m) {
     case 0x000: fake_fifo.klass[c][subc] = d & 0xFFFFu; break;
     case 0x010: sem_a[c] = d; break;
@@ -96,6 +137,8 @@ static void method(int c, int subc, uint32_t m, uint32_t d) {
     default: break;
     }
 }
+
+int fake_translate(uint64_t inst, uint64_t va, uint64_t *pa) { return translate(inst, va, pa); }
 
 static int pb_word(int c, uint64_t va, uint32_t *w) {
     uint64_t pa;
@@ -132,6 +175,7 @@ static void run(int c) {
         gpu_rd(in + 0x08, &userd_lo) || gpu_rd(in + 0x0c, &userd_hi)) return;
     uint64_t base = ((uint64_t)(hi & 0xFFu) << 32) | lo, userd = ((uint64_t)userd_hi << 32) | (userd_lo & ~0x1FFu);
     uint32_t n = 1u << ((hi >> 16) & 0x1Fu);
+    if (fake_fifo.gp_put[c] >= n) { fake_fifo.gpptr_err++; fake_fifo.intr |= 0x20000000u; return; }   /* GPPTR */
     while (get != fake_fifo.gp_put[c]) {
         uint64_t e;
         uint32_t w0, w1;

@@ -307,6 +307,7 @@ int      nv_pramin_reg(uint32_t off);   /* 0x1700 and the window (nv_wr_allowed)
 uint32_t nv_vram_mb(const nv_gpu *g, uint32_t fbp_mb[NV_MAX_FBP], int *nfbp);   /* MiB, 0 = none */
 int      nv_vram_test(const nv_gpu *g, uint32_t dense_mb, nv_vram_result *r);  /* 0 ok, -2 errors */
 void     nv_cmd_vram(int die, int test, uint32_t dense_mb);
+uint32_t nv_vram_pattern(uint64_t addr, int inv);
 
 /* ---- devinit (nv_devinit.c; the script interpreter is nv_init.h) ---- */
 
@@ -401,6 +402,24 @@ int      nv_chan_kick(const nv_gpu *g, nv_chan *c);
 uint32_t nv_push_sem_release(uint32_t *w, uint64_t va, uint32_t value);
 void     nv_fifo_state(const nv_gpu *g, int pbdma, nv_fifo_diag *d);
 void     nv_cmd_mmu(int die);
+
+/* ---- copy engine (nv_ce.c) ---- */
+
+#define NV_CE_VRAM 0                /* SET_*_PHYS_MODE targets */
+#define NV_CE_HOST 1                /* coherent sysmem */
+#define NV_CE_CHUNK 0x02000000u     /* host buffer per step of the dense pass: 32 MB */
+typedef struct {
+    int      ready;
+    nv_chan *chan;
+    uint64_t sem, flush_page;
+    uint32_t seq;
+} nv_ce;
+int    nv_ce_reg(uint32_t off);
+int    nv_bus_master(const nv_gpu *g);
+nv_ce *nv_ce_up(const nv_gpu *g);
+int    nv_ce_copy(const nv_gpu *g, nv_ce *ce, uint64_t dst, int dst_t, uint64_t src, int src_t,
+                  uint64_t bytes, uint32_t timeout_us);
+void   nv_cmd_ce(int die, const char *op, uint32_t mb);
 void     nv_cmd_fifo(int die, const char *op);
 
 /* ---- printing helpers (nv_cmd.c) ---- */

@@ -56,7 +56,7 @@ static uint32_t window(const nv_gpu *g, uint64_t addr, uint32_t *cur) {
 }
 
 /* A value no two VRAM dwords share in one pass; inv flips it for the second pass. */
-static uint32_t pattern(uint64_t addr, int inv) {
+uint32_t nv_vram_pattern(uint64_t addr, int inv) {
     uint32_t v = (uint32_t)(addr >> 2) * 0x9E3779B1u ^ (uint32_t)(addr >> 34) ^ 0x5A5AA5A5u;
     return inv ? ~v : v;
 }
@@ -87,14 +87,14 @@ int nv_vram_test(const nv_gpu *g, uint32_t dense_mb, nv_vram_result *r) {
     for (uint32_t mb = 0; mb < r->mb; mb++)
         for (uint32_t o = 0; o < NV_VRAM_BLOCK; o += 4) {
             uint64_t a = ((uint64_t)mb << 20) + o;
-            nv_wr32(g, window(g, a, &cur), pattern(a, 0));
+            nv_wr32(g, window(g, a, &cur), nv_vram_pattern(a, 0));
         }
     uint64_t t1 = ptimer_ns(g);
     for (uint32_t mb = 0; mb < r->mb; mb++)
         for (uint32_t o = 0; o < NV_VRAM_BLOCK; o += 4) {
             uint64_t a = ((uint64_t)mb << 20) + o;
             uint32_t v = nv_rd32(g, window(g, a, &cur));
-            if (v != pattern(a, 0)) miss(r, a, pattern(a, 0), v);
+            if (v != nv_vram_pattern(a, 0)) miss(r, a, nv_vram_pattern(a, 0), v);
         }
     uint64_t t2 = ptimer_ns(g);
     r->sparse_wr_ns = t1 - t0;
@@ -103,10 +103,10 @@ int nv_vram_test(const nv_gpu *g, uint32_t dense_mb, nv_vram_result *r) {
     /* dense: every dword of the first dense_mb MB, the pattern then its inverse */
     for (int inv = 0; inv < 2; inv++) {
         for (uint64_t a = 0; a < ((uint64_t)dense_mb << 20); a += 4)
-            nv_wr32(g, window(g, a, &cur), pattern(a, inv));
+            nv_wr32(g, window(g, a, &cur), nv_vram_pattern(a, inv));
         for (uint64_t a = 0; a < ((uint64_t)dense_mb << 20); a += 4) {
             uint32_t v = nv_rd32(g, window(g, a, &cur));
-            if (v != pattern(a, inv)) miss(r, a, pattern(a, inv), v);
+            if (v != nv_vram_pattern(a, inv)) miss(r, a, nv_vram_pattern(a, inv), v);
         }
     }
     r->dense_ns = ptimer_ns(g) - t2;
