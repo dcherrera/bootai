@@ -397,6 +397,28 @@ static uint16_t g_serve_port = 0;
 
 uint16_t efi_get_serve_port(void) { return g_serve_port; }
 
+/* ---- model=, model_store=: weights over the network (efi/model_fetch.c) ---- */
+
+static char g_model_name[256] = {0};
+static char g_model_store[256] = {0};
+
+const char *efi_get_model_name(void) { return g_model_name; }
+const char *efi_get_model_store(void) { return g_model_store; }
+
+/* key=value outside [network] into dst (trailing blanks trimmed); 1 if it matched */
+static int conf_string(const char *ls, const char *line_end, const char *key, int klen,
+                       char *dst, int max) {
+    if (line_end - ls <= klen || wifi_strncmp(ls, key, klen) != 0) return 0;
+    const char *v = ls + klen;
+    const char *e = line_end;
+    while (e > v && (e[-1] == ' ' || e[-1] == '\t')) e--;
+    int n = (int)(e - v);
+    if (n > max - 1) n = 0;   /* too long: ignore rather than truncate a URL */
+    wifi_memcpy(dst, v, (UINTN)n);
+    dst[n] = '\0';
+    return 1;
+}
+
 /* ---- Config file parser ---- */
 
 #define MAX_WIFI_NETWORKS 16
@@ -460,6 +482,14 @@ static int parse_wifi_conf(const char *data, UINTN size, wifi_network_entry *ent
                 port = port * 10 + (uint32_t)(*v++ - '0');
             while (v < line_end && (*v == ' ' || *v == '\t')) v++;
             g_serve_port = (v == line_end && port > 0 && port < 65536) ? (uint16_t)port : 0;
+            p = line_end;
+            while (p < end && (*p == '\n' || *p == '\r')) p++;
+            continue;
+        }
+
+        if (!in_network &&
+            (conf_string(ls, line_end, "model=", 6, g_model_name, (int)sizeof(g_model_name)) ||
+             conf_string(ls, line_end, "model_store=", 12, g_model_store, (int)sizeof(g_model_store)))) {
             p = line_end;
             while (p < end && (*p == '\n' || *p == '\r')) p++;
             continue;

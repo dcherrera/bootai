@@ -11,6 +11,7 @@
  */
 
 #include "efi.h"
+#include "model_fetch.h"
 #include "model/model.h"
 
 /* Printf (provided by uefi_libc.c) */
@@ -363,7 +364,7 @@ void api_models(http_response *resp) {
     while (*s) body[bi++] = *s++;
 
     if (g_model) {
-        s = "bootai-smollm2-135m";
+        s = g_model_id;
     } else {
         s = "no-model-loaded";
     }

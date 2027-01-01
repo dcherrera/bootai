@@ -56,6 +56,11 @@ struct ns_tcp_conn {
     uint8_t  rx_buf[NS_TCP_RX_BUF_SIZE];
     int      rx_len;          /* Bytes in rx_buf */
     int      rx_fin;          /* FIN received */
+    /* Optional sink (ns_tcp_set_sink): in-order data goes straight here
+     * instead of rx_buf, e.g. a model fetched into its final buffer */
+    uint8_t *sink;
+    uint64_t sink_cap;
+    uint64_t sink_len;
 };
 
 /* TCP states */
@@ -67,6 +72,7 @@ struct ns_tcp_conn {
 #define NS_TCP_FIN_WAIT_2  5
 #define NS_TCP_CLOSING     6
 #define NS_TCP_TIME_WAIT   7
+#define NS_TCP_SYN_SENT    8
 
 /* ---- UDP port callback ---- */
 
@@ -125,6 +131,14 @@ int      ns_tcp_send(ns_tcp_conn *conn, const void *data, int len);
 int      ns_tcp_recv(ns_tcp_conn *conn, void *buf, int max_len,
                      int timeout_ms);
 void     ns_tcp_close(ns_tcp_conn *conn);
+/* Active open (client side). One outbound connection at a time, separate
+ * from the server's, so a fetch can run from inside an API request. */
+int      ns_tcp_connect(const uint8_t *ip, uint16_t port, ns_tcp_conn *conn,
+                        int timeout_ms);
+/* Route in-order data into buf (cap bytes, len already filled) and tell the
+ * peer the window that opens */
+void     ns_tcp_set_sink(ns_tcp_conn *conn, void *buf, uint64_t cap,
+                         uint64_t len);
 void     ns_tcp_handle(const uint8_t *ip_payload, int len,
                        const uint8_t *src_ip);
 
