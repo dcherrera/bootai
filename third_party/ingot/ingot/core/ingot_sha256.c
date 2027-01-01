@@ -3,7 +3,8 @@
 /**
  * @file ingot_sha256.c
  * @brief Implementation of SHA-256, from FIPS 180-4 §4.1.2, §4.2.2, §5.1.1 and §6.2. On ARMv8 with the
- *        SHA2 extension the compression runs on the SHA-256 instructions (same digest; define
+ *        SHA2 extension the compression runs on the SHA-256 instructions; on x86 with SSSE3 the
+ *        message schedule runs four words at a time on SSE (same digest either way; define
  *        INGOT_SHA256_PORTABLE to force the C rounds).
  *
  * @status None
@@ -18,6 +19,9 @@
 #if defined(__ARM_FEATURE_SHA2) && !defined(INGOT_SHA256_PORTABLE)
 #include <arm_neon.h>
 #define INGOT_SHA256_ARM 1
+#elif defined(__SSSE3__) && !defined(INGOT_SHA256_PORTABLE)
+#include <tmmintrin.h>
+#define INGOT_SHA256_SSSE3 1
 #endif
 
 /* FIPS 180-4 §4.2.2: the first 32 bits of the fractional parts of the cube roots of the
@@ -72,6 +76,7 @@ static uint32_t sha256_rotr(uint32_t x, unsigned n)
         SHA256_ROUND(b, c, d, e, f, g, h, a, (t) + 7u);                                           \
     } while (0)
 
+#ifndef INGOT_SHA256_SSSE3
 /** One 64-byte block, §6.2.2: eight rounds a step (a whole cycle of the names), the schedule in a
  *  16-word ring computed just before its round. */
 static inline void sha256_compress(uint32_t state[8], const unsigned char block[64])
@@ -106,6 +111,98 @@ static void sha256_blocks(uint32_t state[8], const unsigned char *p, size_t bloc
     for (; blocks; blocks--, p += 64)
         sha256_compress(state, p);
 }
+#else
+/** The schedule four words at a time on SSE (SSSE3 for the byte swap and the word shifts): W[t]
+ *  for t >= 16 is s1(W[t-2]) + W[t-7] + s0(W[t-15]) + W[t-16], so the first two of each four take
+ *  s1 from the previous four and the last two from the first two. W[t] + K[t] goes to wk[]; the
+ *  rounds read it (scalar, as above: only the schedule is vectorized). */
+#define SHA256_VROTR(x, n) _mm_or_si128(_mm_srli_epi32((x), (n)), _mm_slli_epi32((x), 32 - (n)))
+
+static inline __m128i sha256_vs0(__m128i x)
+{
+    return _mm_xor_si128(_mm_xor_si128(SHA256_VROTR(x, 7), SHA256_VROTR(x, 18)),
+                         _mm_srli_epi32(x, 3));
+}
+
+static inline __m128i sha256_vs1(__m128i x)
+{
+    return _mm_xor_si128(_mm_xor_si128(SHA256_VROTR(x, 17), SHA256_VROTR(x, 19)),
+                         _mm_srli_epi32(x, 10));
+}
+
+/** W[t .. t+3] from W[t-16 .. t-1] in w0 .. w3. */
+static inline __m128i sha256_vnext(__m128i w0, __m128i w1, __m128i w2, __m128i w3)
+{
+    __m128i zero = _mm_setzero_si128();
+    __m128i s = _mm_add_epi32(_mm_add_epi32(w0, sha256_vs0(_mm_alignr_epi8(w1, w0, 4))),
+                              _mm_alignr_epi8(w3, w2, 4));
+    __m128i lo = sha256_vs1(_mm_shuffle_epi32(w3, 0x0E)); /* s1(W[t-2]), s1(W[t-1]) */
+    s = _mm_add_epi32(s, _mm_unpacklo_epi64(lo, zero));
+    return _mm_add_epi32(s, sha256_vs1(_mm_unpacklo_epi64(zero, s)));
+}
+
+#define SHA256_ROUND_WK(a, b, c, d, e, f, g, h, t)                                                \
+    do {                                                                                          \
+        uint32_t t1_ = (h) + (sha256_rotr(e, 6) ^ sha256_rotr(e, 11) ^ sha256_rotr(e, 25)) +     \
+                       ((g) ^ ((e) & ((f) ^ (g)))) + wk[t];                                      \
+        uint32_t t2_ = (sha256_rotr(a, 2) ^ sha256_rotr(a, 13) ^ sha256_rotr(a, 22)) +           \
+                       (((a) & (b)) | ((c) & ((a) | (b))));                                       \
+        (d) += t1_;                                                                               \
+        (h) = t1_ + t2_;                                                                          \
+    } while (0)
+
+static inline __m128i sha256_vload(const void *p)
+{
+    return _mm_loadu_si128((const __m128i *)p);
+}
+
+static void sha256_blocks(uint32_t state[8], const unsigned char *p, size_t blocks)
+{
+    const __m128i bswap = _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
+    uint32_t wk[64] __attribute__((aligned(16)));
+
+    for (; blocks; blocks--, p += 64) {
+        __m128i w[4];
+
+        for (unsigned i = 0; i < 4u; i++) {
+            w[i] = _mm_shuffle_epi8(sha256_vload(p + 16u * i), bswap);
+            _mm_store_si128((__m128i *)(void *)(wk + 4u * i),
+                            _mm_add_epi32(w[i], sha256_vload(SHA256_K + 4u * i)));
+        }
+        for (unsigned i = 4; i < 16u; i++) {
+            __m128i n = sha256_vnext(w[0], w[1], w[2], w[3]);
+
+            w[0] = w[1];
+            w[1] = w[2];
+            w[2] = w[3];
+            w[3] = n;
+            _mm_store_si128((__m128i *)(void *)(wk + 4u * i),
+                            _mm_add_epi32(n, sha256_vload(SHA256_K + 4u * i)));
+        }
+        uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+        uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+
+        for (unsigned t = 0; t < 64u; t += 8u) {
+            SHA256_ROUND_WK(a, b, c, d, e, f, g, h, t);
+            SHA256_ROUND_WK(h, a, b, c, d, e, f, g, t + 1u);
+            SHA256_ROUND_WK(g, h, a, b, c, d, e, f, t + 2u);
+            SHA256_ROUND_WK(f, g, h, a, b, c, d, e, t + 3u);
+            SHA256_ROUND_WK(e, f, g, h, a, b, c, d, t + 4u);
+            SHA256_ROUND_WK(d, e, f, g, h, a, b, c, t + 5u);
+            SHA256_ROUND_WK(c, d, e, f, g, h, a, b, t + 6u);
+            SHA256_ROUND_WK(b, c, d, e, f, g, h, a, t + 7u);
+        }
+        state[0] += a;
+        state[1] += b;
+        state[2] += c;
+        state[3] += d;
+        state[4] += e;
+        state[5] += f;
+        state[6] += g;
+        state[7] += h;
+    }
+}
+#endif
 #else
 /** `blocks` consecutive 64-byte blocks on the SHA-256 instructions: four rounds a step (SHA256H /
  *  SHA256H2 on the ABCD / EFGH halves), the schedule W[t] for t >= 16 by SHA256SU0 / SHA256SU1. */
