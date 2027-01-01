@@ -874,6 +874,8 @@ int ba_exec_cmd(const char *line);
 /* API token from wifi.conf */
 const char *efi_get_api_token(void);
 uint16_t efi_get_serve_port(void);   /* serve=PORT in wifi.conf, 0 = off */
+const char *efi_get_model_name(void);  /* model=NAME|URL: fetched at boot, "" = none */
+const char *efi_get_model_store(void); /* model_store=http://a.b.c.d:port/dir, "" = none */
 
 /* Memory — pool manager + reclaimed BS Code/Data regions */
 void     ba_mem_init(void);

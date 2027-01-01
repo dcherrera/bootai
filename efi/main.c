@@ -7,6 +7,7 @@
 
 #include "efi.h"
 #include "ns_net.h"
+#include "model_fetch.h"
 #include "model/model.h"
 #include "iwn/iwn.h"
 #include "e1000e/e1000e.h"
@@ -826,6 +827,20 @@ int ba_exec_cmd(const char *line) {
         return 0;
     }
 
+    /* netload <name|url> — model over HTTP, SHA-256 checked (model_fetch.c) */
+    if (str_starts_with(line, "netload ")) {
+        ba_netload(line + 8);
+        return 0;
+    }
+
+    /* netget <url> — fetch over ns_tcp, print size + SHA-256 (link check) */
+    if (str_starts_with(line, "netget ")) {
+        const char *url = line + 7;
+        while (*url == ' ') url++;
+        ba_netget(url);
+        return 0;
+    }
+
     /* ls [path] — list directory */
     if (str_eq(line, "ls") || str_starts_with(line, "ls ")) {
         if (efi_fs_init() != EFI_SUCCESS) {
@@ -1593,7 +1608,8 @@ static void command_repl(void) {
 
     efi_print_ascii("\r\n");
     efi_print_ascii("  Commands: chat, models, load <name>, serve [port],\r\n");
-    efi_print_ascii("            ls [path], cat <file>, fetch <url>,\r\n");
+    efi_print_ascii("            ls [path], cat <file>, fetch <url>, netget <url>,\r\n");
+    efi_print_ascii("            netload <name|url>,\r\n");
     efi_print_ascii("            wifi [scan|connect|disconnect|save], mdns, iwn, netinfo,\r\n");
     efi_print_ascii("            e1000e [poll|arp], rtl8111 [poll|arp|dump|reset],\r\n");
     efi_print_ascii("            netdiag, meminfo, memmap, mpinfo, tensor, install, hdinfo,\r\n");
@@ -1712,6 +1728,12 @@ static void __attribute__((used)) app_main(void) {
 
     /* Auto-connect WiFi if adapter present and wifi.conf exists */
     efi_wifi_auto_connect();
+
+    /* model= in the config: fetch the weights over the network before serving */
+    if (efi_get_model_name()[0] && ns_is_ready()) {
+        efi_print_ascii("  model: fetching at boot (model= in the config)\r\n");
+        ba_netload(efi_get_model_name());
+    }
 
 #ifndef PROD
     /* serve=PORT in wifi.conf: serve at boot with nobody at the keyboard
