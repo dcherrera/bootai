@@ -5,9 +5,11 @@
  *   rtl8111 poll   print received frames until a key is pressed
  *   rtl8111 arp    send one gratuitous ARP broadcast
  *   rtl8111 dump   chip registers, PHY registers, ring state, counters
+ *   rtl8111 reset  stop, reset and bring the NIC up again
  */
 
 #include "rtl8111_internal.h"
+#include "../efi/ns_net.h"
 
 static int need_nic(void) {
     if (g_rtl8111_found && g_rtl8111.rings_up)
@@ -51,6 +53,26 @@ void rtl8111_status_cmd(void) {
     efi_print_ascii(" ok, ");
     rtl_print_dec(d->cnt.tx_err + d->cnt.tx_full);
     efi_print_ascii(" failed\r\n");
+    if (ns_get_state()->driver == NS_DRIVER_RTL8111 && ns_is_ready()) {
+        uint8_t ip[4];
+        ns_get_ip(ip);
+        efi_print_ascii("  IP: ");
+        for (int i = 0; i < 4; i++) {
+            if (i) efi_print_ascii(".");
+            rtl_print_dec(ip[i]);
+        }
+        efi_print_ascii(" (via DHCP)\r\n");
+    }
+}
+
+void rtl8111_reset_cmd(void) {
+    if (!g_rtl8111_found) {
+        efi_print_ascii("  rtl8111: no Realtek NIC found\r\n");
+        return;
+    }
+    efi_print_ascii("  rtl8111: resetting...\r\n");
+    if (rtl8111_reinit() == 0)
+        efi_print_ascii("  rtl8111: up again\r\n");
 }
 
 void rtl8111_poll_cmd(void) {

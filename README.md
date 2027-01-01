@@ -12,7 +12,7 @@ Plug in a USB drive, power on, and you get a REPL with a language model running 
 
 - **WiFi** — from-scratch Intel wireless driver (`iwn/`): PCI probe, firmware load, scan, association, EAPOL/CCMP crypto
 
-- **Ethernet** — from-scratch Intel `e1000e` driver
+- **Ethernet** — from-scratch Intel `e1000e` driver, and a polled Realtek RTL8111/8168 driver (`rtl8111/`; tested in QEMU as the RTL8139C+, real-hardware test pending)
 
 - **TCP/IP stack** — hand-rolled ARP, IP, UDP, TCP, and DHCP over the raw NIC drivers, for firmware with no UEFI network stack
 
@@ -62,7 +62,7 @@ No kernel. No OS. The `.efi` binary never calls `ExitBootServices`, so firmware 
 
 - **Filesystem** — Simple File System Protocol (FAT32)
 
-- **Networking** — TCP4 and UDP4 protocols; `Ip4Config2` for DHCP where firmware provides it, otherwise the hand-rolled stack in `efi/ns_*.c` over `iwn` / `e1000e`
+- **Networking** — TCP4 and UDP4 protocols; `Ip4Config2` for DHCP where firmware provides it, otherwise the hand-rolled stack in `efi/ns_*.c` over `iwn` / `e1000e` / `rtl8111`
 
 - **HTTP** — hand-rolled HTTP/1.0 over TCP4, plain HTTP only, no TLS. `EFI_HTTP_PROTOCOL` is not used
 
@@ -81,7 +81,7 @@ Model Forward Pass (Qwen2/Qwen3, Q8 — hand-written float math)
     ↓
 uefi_libc (efi/uefi_libc.c — malloc, math, string)
     ↓
-UEFI Boot Services  +  iwn / e1000e / ns_* network stack
+UEFI Boot Services  +  iwn / e1000e / rtl8111 / ns_* network stack
     ↓
 x86_64 Hardware
 ```
@@ -115,6 +115,7 @@ bootai/
 │   └── ns_*.c     # Hand-rolled ARP/IP/UDP/TCP/DHCP stack
 ├── iwn/           # Intel wireless driver (PCI, firmware, scan, crypto, EAPOL)
 ├── e1000e/        # Intel Ethernet driver
+├── rtl8111/       # Realtek RTL8111/8168 Ethernet driver
 ├── model/         # Forward pass, loader, KV cache, sampling
 ├── tools/         # Tool-use scaffolding (stubs) + export_weights.py
 ├── tokenizer/     # BPE tokenizer

@@ -4,6 +4,7 @@
  * Phase 0: PCI probe, chip ID, reset, MAC read
  * Phase 1: PHY + link, RX/TX descriptor rings, polled data path
  * Phase 2: ns_* stack wrappers (DHCP, TCP, HTTP over this NIC)
+ * Phase 4: status with IP, rtl8111 reset
  */
 
 #pragma once
@@ -39,3 +40,7 @@ int  rtl8111_snp_direct_rx(uint8_t *buf, int buf_size, int *frame_len);
 void rtl8111_poll_cmd(void);
 void rtl8111_arp_cmd(void);
 void rtl8111_dump_cmd(void);
+
+/* Phase 4: re-init on the same rings (0 = up) + REPL command */
+int  rtl8111_reinit(void);
+void rtl8111_reset_cmd(void);
