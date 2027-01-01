@@ -208,7 +208,7 @@ EFI_STATUS efi_net_init(void) {
      * On QEMU: binds built-in virtio-net → MnpDxe → IP stack.
      * On Dell E6510: skip entirely — loaded DXE drivers (MnpDxe etc.)
      * hang inside ConnectController. IWN uses custom network stack. */
-    if (!iwn_snp_is_installed() && !e1000e_snp_is_installed() && !rtl8111_snp_is_installed() &&
+    if (!iwn_snp_is_installed() && !e1000e_snp_is_installed() && !rtl8111_is_found() &&
         !efi_drivers_were_loaded()) {
         connect_all_controllers();
         connect_all_controllers();
@@ -244,21 +244,19 @@ EFI_STATUS efi_net_init(void) {
                 return EFI_DEVICE_ERROR;
             }
 
+            /* Gigabit autoneg after the PHY reset can outlast the probe's link
+             * wait: give a Realtek NIC with no link yet one more wait */
+            if (rtl8111_is_found() && !rtl8111_snp_is_installed())
+                rtl8111_wait_link();
             if (rtl8111_snp_is_installed()) {
                 efi_print_ascii("  No UEFI IP stack — using rtl8111 custom stack\r\n");
                 ns_init(NULL);
-                /* Gigabit autoneg after the PHY reset can outlast the probe's
-                 * link wait, and one DISCOVER into a dead link is lost: wait for
-                 * link again and try DHCP up to 3 times */
-                for (int attempt = 0; attempt < 3; attempt++) {
-                    if (!rtl8111_is_up())
-                        rtl8111_wait_link();
-                    if (ns_dhcp_run() == 0) {
-                        net_available = 1;
-                        return EFI_SUCCESS;
-                    }
+                if (ns_dhcp_run() == 0) {
+                    net_available = 1;
+                    return EFI_SUCCESS;
                 }
                 efi_print_ascii("  Custom DHCP failed\r\n");
+                rtl8111_status_cmd();   /* link and RX/TX counts on screen */
                 return EFI_DEVICE_ERROR;
             }
 
