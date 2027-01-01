@@ -7,10 +7,11 @@
 
 #include "../nv_internal.h"
 #include "fake_falcon.h"
+#include "fake_fifo.h"
 
 #define FAKE_FNS  16
 #define FAKE_REGS 128
-#define FAKE_VRAM_MB 8
+#define FAKE_VRAM_MB 32
 
 typedef struct {
     int      used;
@@ -56,6 +57,7 @@ typedef struct {
     uint64_t vram_alias;      /* addresses wrap at this many bytes (a wrong size); 0 = no */
     uint64_t flip_addr;       /* a word that reads back with flip_mask flipped */
     uint32_t flip_mask;
+    int      fifo;            /* die 0's MMU + PFIFO answer (fake_fifo.c) */
     char     out[256 * 1024];
     size_t   out_len;
 } fake_world;

@@ -111,6 +111,7 @@ int nv_vram_test(const nv_gpu *g, uint32_t dense_mb, nv_vram_result *r) {
     }
     r->dense_ns = ptimer_ns(g) - t2;
     nv_wr32(g, NV_PRAMIN_BASE, saved);
+    nv_pramin_forget(g);
     return r->errors ? -2 : 0;
 }
 

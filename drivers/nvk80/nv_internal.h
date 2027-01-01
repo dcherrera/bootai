@@ -22,7 +22,7 @@
 
 /* Everything below is internal: hidden visibility makes a position-independent
  * build reach g_nv RIP-relative, not through a GOT slot. A host that loads the
- * driver without applying relocations (BootAI, a UEFI image) would read a
+ * driver without applying relocations (BootAI before efi/reloc.c, a bare UEFI image) would read a
  * link-time address out of that slot. make check-nvk80-got checks it. */
 #pragma GCC visibility push(hidden)
 
@@ -204,7 +204,7 @@ void nv_watch(const nv_gpu *g, uint32_t ms);   /* read-only: id polled every ms 
 #define NV_FAL_SCRATCH0  0x800   /* CC_SCRATCH_VAL(0); (1) = +4, (7) = +0x1c */
 
 /* Pointers apart on purpose: gcc -O3 would build two adjacent pointer stores from a constant pool
- * of absolute addresses (SLP), which BootAI does not relocate (make check-nvk80-got). */
+ * of absolute addresses (SLP); the driver needs no relocations (make check-nvk80-got). */
 typedef struct {
     const uint32_t *code;
     uint32_t ncode;          /* 32-bit words */
@@ -312,6 +312,96 @@ void     nv_cmd_vram(int die, int test, uint32_t dense_mb);
 
 int  nv_devinit_wr_ok(uint32_t off);   /* 1 = a VBIOS script may write there */
 void nv_cmd_devinit(int die, const char *op);   /* "" status, "parse", "run", "run trace" */
+
+/* ---- VRAM as memory (nv_mem.c) ---- */
+
+#define NV_ARENA_BASE    0x01000000ull   /* the driver's VRAM arena: 16 MB .. 32 MB */
+#define NV_ARENA_SIZE    0x01000000u
+#define NV_BAR_FLUSH     0x070000
+uint32_t nv_vram_rd32(const nv_gpu *g, uint64_t pa);
+void     nv_vram_wr32(const nv_gpu *g, uint64_t pa, uint32_t v);
+void     nv_vram_fill(const nv_gpu *g, uint64_t pa, uint32_t bytes, uint32_t v);
+void     nv_pramin_forget(const nv_gpu *g);   /* someone else moved 0x1700 */
+int      nv_bar_flush(const nv_gpu *g);       /* 0 ok, -1 refused, else the wait timed out */
+void     nv_arena_reset(const nv_gpu *g);
+uint64_t nv_arena_used(const nv_gpu *g);
+uint64_t nv_vram_alloc(const nv_gpu *g, uint32_t bytes, uint32_t align);   /* zeroed; 0 = full */
+int      nv_vram_wait(const nv_gpu *g, uint64_t pa, uint32_t want, uint32_t us, uint32_t *last);
+
+/* ---- GPU virtual memory (nv_mmu.c) ---- */
+
+#define NV_MMU_CTRL      0x100c80   /* bit 0: big pages 64 KB (1) / 128 KB (0); [23:16] TLB slots */
+#define NV_LTC_LPG       0x17e8c0   /* bit 1: LTC told big pages are 128 KB (nouveau gk104_ltc_init) */
+#define NV_VM_PDES       512
+#define NV_MAP_PRIV      0x2u
+#define NV_MAP_RO        0x4u
+typedef struct {
+    uint64_t pd;                  /* page directory in VRAM (4 KB) */
+    uint64_t limit;               /* bytes of VA */
+    uint64_t spt[NV_VM_PDES];     /* small-page table per PDE, 0 = none */
+} nv_vm;
+int  nv_mmu_reg(uint32_t off);
+int  nv_mmu_init(const nv_gpu *g);
+int  nv_vm_new(const nv_gpu *g, nv_vm *vm, uint64_t limit);
+int  nv_vm_map(const nv_gpu *g, nv_vm *vm, uint64_t va, uint64_t pa, uint64_t bytes, uint32_t flags);
+int  nv_vm_walk(const nv_gpu *g, const nv_vm *vm, uint64_t va, uint64_t *pa, uint32_t *pte_lo);
+void nv_vm_join(const nv_gpu *g, const nv_vm *vm, uint64_t inst);
+int  nv_vm_flush(const nv_gpu *g, const nv_vm *vm, int hub_only);
+
+/* ---- PFIFO, channels (nv_fifo.c; commands nv_fifo_cmd.c) ---- */
+
+#define NV_PMC_ENABLE_FIFO 0x00000100u
+#define NV_FIFO_FAULT_ID 0x00259c
+#define NV_MAX_PBDMA     4
+#define NV_MAX_CHAN      8          /* channel ids we hand out (USERD pages for 0..7) */
+#define NV_USERD_SIZE    0x200u
+#define NV_GP_LOG2       9          /* 512 GPFIFO entries */
+#define NV_PB_BYTES      0x10000u
+#define NV_VA_ARENA      0x20000000ull   /* the arena in every channel's VM (VA != PA on purpose) */
+#define NV_VM_LIMIT      0x40000000ull
+#define NV_BAR1_USERD_VA 0x00100000ull
+#define NV_BAR1_VA_LIMIT 0x01000000ull
+#define NV_TOP_MAX       16
+#define NV_TOP_GR        0
+#define NV_TOP_CE0       1
+/* push buffer method header, incrementing (NVA06F_DMA_SEC_OP_INC_METHOD) */
+#define NV_PB_INC(subc, mthd, n) (0x20000000u | ((uint32_t)(n) << 16) | ((uint32_t)(subc) << 13) | ((uint32_t)(mthd) >> 2))
+typedef struct { int type, engine, runl, reset; } nv_topdev;   /* -1 = not given */
+typedef struct { nv_topdev dev[NV_TOP_MAX]; int n; } nv_top;
+typedef struct {
+    int      used, chid, runl, bound, on_runlist;
+    uint64_t inst, userd, gpfifo, pb, runlist;   /* VRAM */
+    uint64_t gp_va, pb_va;
+    uint32_t gp_put, pb_put;                     /* entries / bytes pushed */
+} nv_chan;
+typedef struct {
+    int      ready;
+    nv_top   top;
+    uint32_t pbdma_mask;
+    uint64_t userd, bar1_inst;
+    nv_vm    bar1, vm;
+    nv_chan  ch[NV_MAX_CHAN];
+} nv_fifo;
+#define NV_PBDMA_DIAG 14
+typedef struct {
+    uint32_t intr, bind_err, chsw_err, fault_id, fault[4], engine0;
+    int      fault_unit;
+    uint32_t pbdma[NV_PBDMA_DIAG];   /* GP_PUT GP_GET GP_BASE GP_BASE_HI USERD SIG GET PUT STATUS CHAN INTR0 INTR1 MTHD0 DATA0 */
+} nv_fifo_diag;
+int      nv_fifo_reg(uint32_t off);
+nv_fifo *nv_fifo_of(const nv_gpu *g);
+void     nv_top_read(const nv_gpu *g, nv_top *t);
+const nv_topdev *nv_top_find(const nv_top *t, int type);
+int      nv_engine_on(const nv_gpu *g, const nv_topdev *e);
+int      nv_fifo_init(const nv_gpu *g);
+uint64_t nv_arena_va(uint64_t pa);
+int      nv_chan_new(const nv_gpu *g, int chid, int runl, nv_chan **out);
+int      nv_chan_push(const nv_gpu *g, nv_chan *c, const uint32_t *w, uint32_t n);
+int      nv_chan_kick(const nv_gpu *g, nv_chan *c);
+uint32_t nv_push_sem_release(uint32_t *w, uint64_t va, uint32_t value);
+void     nv_fifo_state(const nv_gpu *g, int pbdma, nv_fifo_diag *d);
+void     nv_cmd_mmu(int die);
+void     nv_cmd_fifo(int die, const char *op);
 
 /* ---- printing helpers (nv_cmd.c) ---- */
 

@@ -17,7 +17,7 @@
 #define PROBE_DONE 0x600dc0deu
 
 /* One function per image, no switch: gcc turns a switch over pointers into a table of absolute
- * addresses, and BootAI applies no relocations (make check-nvk80-got). */
+ * addresses, and the driver needs no relocations (make check-nvk80-got). */
 void nv_fw_probe(nv_fw *fw) {
     fw->code = nvk80_probe_code; fw->ncode = sizeof(nvk80_probe_code) / 4;
     fw->data = nvk80_probe_data; fw->ndata = sizeof(nvk80_probe_data) / 4;

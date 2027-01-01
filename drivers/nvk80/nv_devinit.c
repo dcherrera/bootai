@@ -183,7 +183,7 @@ void nv_cmd_devinit(int die, const char *op) {
 
     dv_ctx x = { .g = g };
     /* One store per pointer: gcc -O3 would pair adjacent pointer stores into a load from a
-     * constant pool of absolute addresses, which BootAI doesn't relocate (make check-nvk80-got). */
+     * constant pool of absolute addresses, which a host that applies no relocations can't use (make check-nvk80-got). */
     nv_init_ops ops = { .ctx = &x };
     ops.rd32 = dv_rd;
     __asm__ volatile("" ::: "memory");

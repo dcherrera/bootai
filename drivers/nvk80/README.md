@@ -27,13 +27,22 @@ Bring-up on a die (in this order; each prints what it read back):
     gpu falcon N ctxctl    the gk110 context-switch microcode with its register lists: FECS and every
                            GPCCS report ready (SCRATCH0 bit 31) and the context size
     gpu vram N test [MB]   VRAM through PRAMIN: 4 KB of every MB, then MB dense
+    gpu mmu N              GPU virtual memory: a page directory + 4 KB page tables in VRAM, read back
+                           and walked, TLB invalidate
+    gpu fifo N test        PFIFO: PBDMAs, BAR1's VM (USERD), a GPFIFO channel on CE0's runlist; the
+                           PBDMA runs our push buffer (semaphore releases into VRAM, read back)
 
     gpu devinit N parse    walk the scripts without running them; `make nvk80-nvinit` builds
                            build/nvk80/nvinit, which runs them over a VBIOS file against a register file
     gpu ring N start       the PRI ring start alone (devinit does it too)
     gpu falcon N probe     our probe program on FECS and every GPCCS: each must answer its mailbox
     gpu falcon N           status; gpu falcon N dump fecs|gpcI imem|dmem OFF COUNT reads memory back
+    gpu fifo N [init]      engines and runlists (PTOP), PBDMAs, faults; init alone sets PFIFO up
 
 Writes go only where `nv_wr_allowed` says (PMC_ENABLE, 0x260, the PRI ring start, FECS/GPCCS, the
-power-gate steps, PRAMIN), except devinit's: those go where the VBIOS says, never to the die's PCI
+power-gate steps, PRAMIN, the MMU's page size and TLB, the BAR flush, PFIFO's PBDMA/BAR1/runlist/
+preempt/interrupt registers and our channels' CCSRs), except devinit's: those go where the VBIOS says, never to the die's PCI
 identity in the config mirror or to the PROM.
+
+Everything the GPU reads (page tables, instance blocks, GPFIFOs, push buffers) is in VRAM, in the
+driver's arena (`nv_mem.c`, 16-32 MB), written through PRAMIN: no host memory, bus mastering off.
