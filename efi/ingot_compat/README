@@ -1,0 +1,5 @@
+Freestanding libc headers for the vendored Ingot decoder (third_party/ingot) under BootAI's
+UEFI build (-ffreestanding, no libc). Used only with -Iefi/ingot_compat when compiling
+third_party/ingot and efi/ingot_libc.c. Memory goes to uefi_malloc; files, directories and
+mmap always fail (BootAI feeds Ingot from a callback); pthread_create always fails, so Ingot
+runs every job inline on the calling core.

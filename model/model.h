@@ -35,6 +35,12 @@ static inline float f16_to_f32(uint16_t h) {
     return u.f;
 }
 
+/* ---- bf16 → f32: exact (bf16 is the top half of an f32) ---- */
+static inline float bf16_to_f32(uint16_t h) {
+    union { uint32_t i; float f; } u = { .i = (uint32_t)h << 16 };
+    return u.f;
+}
+
 /* Freestanding allocator (provided by efi/uefi_libc.c on bare metal) */
 void* uefi_malloc(size_t n);
 void* uefi_calloc(size_t count, size_t size);
@@ -155,7 +161,7 @@ typedef struct {
 typedef struct ba_model {
     ba_model_config config;
     ba_model_arch arch;
-    int quant;              /* 0=f32, 1=f16, 2=q8 (from .btw header) */
+    int quant;              /* 0=f32, 1=f16, 2=q8, 4=bf16 (from .btw header) */
     int position;           /* current sequence position */
 
     /* Weights (F32, pre-converted from F16 at load) */
