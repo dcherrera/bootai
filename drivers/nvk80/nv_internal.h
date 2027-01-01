@@ -1,13 +1,16 @@
 /*
  * nv_internal.h — nvk80 internals (K80 / GK210 Phase 0), shared by nv_pci.c,
- * nv_chip.c, nv_clk.c, nv_rom.c, nv_map.c and nv_cmd.c. The host's side is
- * nvk80_platform.h.
+ * nv_chip.c, nv_clk.c, nv_rom.c, nv_map.c, nv_falcon.c and the commands. The host's side
+ * is nvk80_platform.h.
  *
  * Phase 0 is read-only on the GPU. The only writes are what reading needs:
  * BAR sizing (gpu barsize: all-ones, read back, restore, decode off meanwhile),
  * the PROM shadow bit (gpu vbios prom: config 0x50 bit 0, restored) and the
  * memory-decode bit (gpu decode: only when asked), and giving an unassigned
  * BAR0 an address (gpu map: bridge windows + BAR0 + decode, config space only).
+ *
+ * Phase 1 adds GPU register writes, only where nv_wr_allowed says: PMC_ENABLE (the graphics
+ * engine on/off), 0x260 and the graphics engine's falcons (FECS, GPCCS).
  */
 
 #pragma once
@@ -37,6 +40,25 @@
 #define NV_PSTRAPS       0x101000
 #define NV_POSTED_REG    0x02240C   /* bit 1 set by devinit (nouveau devinit/gf100.c) */
 #define NV_PROM          0x300000   /* 1 MB PROM window */
+
+/* Phase 1: the graphics engine (PGRAPH) and its context-switch falcons */
+#define NV_PMC_ENABLE_GR 0x00001000u   /* PMC_ENABLE bit 12 */
+#define NV_PMC_UNK260    0x000260
+#define NV_FECS          0x409000   /* hub falcon */
+#define NV_GPCCS_BCAST   0x41a000   /* every GPC's falcon at once */
+#define NV_GPCCS(i)      (0x502000u + (uint32_t)(i) * 0x8000u)
+#define NV_MAX_GPC       16
+#define NV_GR_UNITS      0x409604   /* [4:0] GPCs, [20:16] ROPs */
+/* PRI ring master (names as NVIDIA's nvgpu driver uses them; values from the die's VBIOS) */
+#define NV_RING_COMMAND_DATA  0x120048
+#define NV_RING_COMMAND       0x12004c
+#define NV_RING_START_RESULTS 0x120050   /* bit 0: connectivity pass */
+#define NV_RING_INTR_STATUS0  0x120058
+#define NV_RING_0x120060      0x120060
+#define NV_RING_ENUM_FBP      0x120074
+#define NV_RING_ENUM_GPC      0x120078
+#define NV_RING_SYS_DECODE    0x122204
+#define NV_TOP_NUM_GPCS       0x022430   /* PTOP: GPCs, TPCs per GPC, FBPs at +4, +8 */
 
 /* ---- scan (nv_pci.c) ---- */
 
@@ -110,6 +132,10 @@ typedef struct {
 void nv_chip_read(const nv_gpu *g, nv_chipinfo *ci);
 uint32_t nv_crystal_khz(uint32_t straps);
 
+/* BAR0 write, only where nv_wr_allowed says (the engines Phase 1 brings up); -1 = refused */
+int      nv_wr_allowed(uint32_t off);
+int      nv_wr32(const nv_gpu *g, uint32_t off, uint32_t v);
+
 /* ---- clocks (nv_clk.c, from nouveau clk/gk104.c) ---- */
 
 typedef struct {
@@ -155,6 +181,87 @@ typedef struct {
 void nv_host_read(nv_host *h);
 int  nv_map_bar0(int die, uint64_t addr, const char **why);   /* 0 = mapped (and rescanned) */
 void nv_watch(const nv_gpu *g, uint32_t ms);   /* read-only: id polled every ms */
+
+/* ---- falcons (nv_falcon.c, commands in nv_fal_cmd.c) ---- */
+
+#define NV_FAL_MAILBOX0  0x040
+#define NV_FAL_MAILBOX1  0x044
+#define NV_FAL_CPUCTL    0x100
+#define NV_FAL_CPUCTL_START  0x2u
+#define NV_FAL_CPUCTL_HALTED 0x10u
+#define NV_FAL_BOOTVEC   0x104
+#define NV_FAL_HWCFG     0x108   /* [8:0] IMEM, [16:9] DMEM, in 256-byte units */
+#define NV_FAL_DMACTL    0x10c
+#define NV_FAL_IMEMC     0x180
+#define NV_FAL_IMEMD     0x184
+#define NV_FAL_IMEMT     0x188
+#define NV_FAL_DMEMC     0x1c0
+#define NV_FAL_DMEMD     0x1c4
+#define NV_FAL_MEMC_AINCW 0x01000000u   /* IMEMC/DMEMC: auto-increment on write */
+#define NV_FAL_MEMC_AINCR 0x02000000u   /* ... on read */
+#define NV_FAL_SCRATCH0  0x800   /* CC_SCRATCH_VAL(0); (1) = +4, (7) = +0x1c */
+
+/* Pointers apart on purpose: gcc -O3 would build two adjacent pointer stores from a constant pool
+ * of absolute addresses (SLP), which BootAI does not relocate (make check-nvk80-got). */
+typedef struct {
+    const uint32_t *code;
+    uint32_t ncode;          /* 32-bit words */
+    const uint32_t *data;
+    uint32_t ndata;
+} nv_fw;
+
+typedef struct {
+    uint32_t hwcfg, cpuctl, mbox0, mbox1;
+    uint32_t imem, dmem;     /* bytes */
+    int      alive;          /* HWCFG is not a PRI error */
+} nv_falinfo;
+
+enum { NV_PROBE_INFO, NV_PROBE_UPLOAD, NV_PROBE_VERIFY, NV_PROBE_START, NV_PROBE_HALT,
+       NV_PROBE_ANSWER, NV_PROBE_OK };
+typedef struct {
+    int      stage;          /* the step that failed, NV_PROBE_OK when it answered */
+    uint32_t key, nonce, mbox0, mbox1, cpuctl, where;
+} nv_probe_result;
+
+enum { NV_CTX_RESET, NV_CTX_FIT, NV_CTX_UPLOAD, NV_CTX_VERIFY, NV_CTX_START, NV_CTX_INIT,
+       NV_CTX_OK };
+typedef struct {
+    int      stage, gpcs;
+    uint32_t bad_falcon, where;        /* NV_CTX_FIT/VERIFY: which falcon, first bad word */
+    uint32_t scratch0, ctx_size, trace;
+} nv_ctxctl_result;
+
+void nv_fw_probe(nv_fw *fw);   /* our probe program */
+void nv_fw_fecs(nv_fw *fw);    /* gk110 hub microcode */
+void nv_fw_gpccs(nv_fw *fw);   /* gk110 gpc microcode */
+int  nv_pri_err(uint32_t v);         /* all ones or 0xbadfxxxx: nothing answered */
+int  nv_fal_info(const nv_gpu *g, uint32_t base, nv_falinfo *fi);
+int  nv_fal_fits(const nv_falinfo *fi, const nv_fw *fw);
+int  nv_gr_reset(const nv_gpu *g);
+int  nv_gr_gpcs(const nv_gpu *g);
+int  nv_fal_upload(const nv_gpu *g, uint32_t base, const nv_fw *fw);
+int  nv_fal_verify(const nv_gpu *g, uint32_t base, const nv_fw *fw, uint32_t *where);
+int  nv_fal_start(const nv_gpu *g, uint32_t base);
+int  nv_poll(const nv_gpu *g, uint32_t off, uint32_t mask, uint32_t want, uint32_t timeout_us,
+             uint32_t *last);
+int  nv_fal_probe(const nv_gpu *g, uint32_t base, nv_probe_result *r);
+int  nv_ctxctl_run(const nv_gpu *g, uint32_t timeout_us, nv_ctxctl_result *r);
+
+/* gpu wr N OFF VAL | gr N on|off|reset | falcon N [probe|ctxctl] | falcon N dump F imem|dmem OFF CNT */
+void nv_cmd_wr(int die, uint32_t off, uint32_t val);
+void nv_cmd_gr(int die, const char *op);
+void nv_cmd_falcon(int die, const char *op);
+void nv_cmd_fal_dump(int die, uint32_t base, int imem, uint32_t off, uint32_t cnt);
+
+/* ---- PRI ring (nv_ring.c) ---- */
+
+typedef struct {
+    uint32_t command, start, intr, fbps, gpcs, decode;
+} nv_ringinfo;
+
+void nv_ring_read(const nv_gpu *g, nv_ringinfo *ri);
+int  nv_ring_start(const nv_gpu *g);   /* 0 ok, -1 write refused, -2 the command never finished */
+void nv_cmd_ring(int die, int start);
 
 /* ---- printing helpers (nv_cmd.c) ---- */
 

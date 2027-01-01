@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../nv_internal.h"
+#include "fake_falcon.h"
 
 #define FAKE_FNS  16
 #define FAKE_REGS 128
@@ -41,6 +42,8 @@ typedef struct {
     int      ndie;
     int      phys_reads;      /* every nv_phys_rd32 */
     int      stray_reads;     /* reads that hit no die */
+    int      phys_writes;     /* every nv_phys_wr32 that hit a die */
+    int      stray_writes;    /* writes that hit no die */
     int      quiet_after_write;  /* dies (10de) answer this many config reads with all ones after a
                                     write and drop writes meanwhile (a function that drops off the
                                     link; a real K80 does not do this) */

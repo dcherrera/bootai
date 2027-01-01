@@ -1,0 +1,30 @@
+/*
+ * nvk80 falcon probe: proves a falcon runs code we loaded, and that both its memories took it.
+ *
+ * Host: DMEM[0] = key, MAILBOX0 = nonce, BOOTVEC = 0, CPUCTL = start.
+ * Falcon: MAILBOX1 = nonce ^ key, MAILBOX0 = 0x600dc0de, then exit (CPUCTL shows halted).
+ *
+ * I/O addresses are the falcon's own registers: (offset & 0xffc) << 6.
+ *   make nvk80-fuc (build/nvk80/fuc/probe.fuc3.h)
+ */
+
+.section #nvk80_probe_data
+key: .b32 0
+
+.section #nvk80_probe_code
+	clear b32 $r0
+	movw $r2 0x1000		// MAILBOX0
+	sethi $r2 0
+	iord $r3 I[$r2]
+	ld b32 $r4 D[$r0 + #key]
+	xor $r3 $r4
+	movw $r5 0x1100		// MAILBOX1
+	sethi $r5 0
+	iowr I[$r5] $r3
+	movw $r3 0xc0de
+	sethi $r3 0x600d0000
+	iowr I[$r2] $r3
+	exit
+hang:
+	bra #hang
+.align 256

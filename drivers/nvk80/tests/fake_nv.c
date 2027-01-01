@@ -68,6 +68,7 @@ static void die_fn(fake_fn *f, uint32_t bar0, uint32_t bar3) {
 
 void fake_k80_board(void) {
     memset(&fake, 0, sizeof(fake));
+    fake_gr_init(2);
     fake_fn *hb = add(0, 0, 0, 0x8086, 0x0154, 0x06000009, 0);      /* host bridge */
     hb->cfg[0xBC / 4] = 0xD0000000u;                                /* TOLUD */
     hb->cfg[0x60 / 4] = 0xF8000005u;                                /* PCIEXBAR: 64 MB at f8000000 */
@@ -205,12 +206,27 @@ uint32_t nv_phys_rd32(uint64_t addr) {
         }
         if (off >= NV_PBUS_PCI_CFG && off < NV_PBUS_PCI_CFG + 256)
             return f->cfg[(off - NV_PBUS_PCI_CFG) / 4];
+        uint32_t gv;
+        if (d == 0 && fake_gr_rd(off, &gv)) return gv;
         for (int i = 0; i < x->nregs; i++)
             if (x->reg_off[i] == off) return x->reg_val[i];
         return 0;
     }
     fake.stray_reads++;
     return 0xFFFFFFFFu;
+}
+
+void nv_phys_wr32(uint64_t addr, uint32_t v) {
+    for (int d = 0; d < fake.ndie; d++) {
+        fake_die *x = &fake.die[d];
+        if (addr < x->base || addr >= x->base + 0x01000000u) continue;
+        uint32_t off = (uint32_t)(addr - x->base);
+        fake.phys_writes++;
+        if (d == 0 && fake_gr_wr(off, v)) return;
+        fake_set_reg(d, off, v);
+        return;
+    }
+    fake.stray_writes++;
 }
 
 int nv_has_handle(int bus, int dev, int fn) {
