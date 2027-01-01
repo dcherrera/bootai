@@ -112,6 +112,8 @@ rtl_desc *fake_tx_ring(fake_chip *c) {
 int fake_rx_inject(fake_chip *c, const uint8_t *frame, int len, uint32_t stat_8139, int sofeof) {
     if (!(c->regs[RTL_CMD] & RTL_CMD_RX_EN) || (get32(&c->regs[RTL_RXCFG]) & RTL_RXCFG_ACCEPT_MASK) == 0)
         return -1;
+    if (c->gig && (get32(&c->regs[RTL_MISC]) & RTL_MISC_RXDV_GATE))   /* 8168G: RX DMA gated off */
+        return -1;
     rtl_desc *d = &fake_rx_ring(c)[c->rx_idx];
     uint32_t st = d->cmdstat;
     if (!(st & RTL_DESC_OWN)) { c->rx_missed++; return -1; }
@@ -259,6 +261,8 @@ void fake_init(fake_chip *c, uint16_t vendor, uint16_t device, uint32_t txcfg, c
     c->doorbell = c->gig ? RTL_TXPOLL_GIG : RTL_TXPOLL_CP;
     c->phy_busy_reads = 1;
     c->phy[1] = 0x7949;                                 /* BMSR: capabilities */
+    if ((txcfg & RTL_TXCFG_HWREV_MASK) == RTL_HWREV_8168G)
+        put32(&c->regs[RTL_MISC], RTL_MISC_RXDV_GATE | 0x00000401u);   /* gate on at power-up, other bits kept */
     if (!c->gig) put16(&c->regs[RTL_BMSR_8139], 0x782D); /* link up */
     /* typical 8168 BARs: I/O at 0x10, 64-bit MMIO at 0x18 */
     fake_set_bars(c, 0x0000E001, 0, 0xF7C00004, 0);

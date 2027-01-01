@@ -22,11 +22,14 @@ int g_rtl8111_found = 0;
 static const rtl8111_chip rtl8111_chips[] = {
     { RTL_HWREV_8168E_VL, "RTL8168E-VL", 1, RTL_TXPOLL_GIG,
       RTL_CPCMD_TX_EN | RTL_CPCMD_PCI_MRW | RTL_CPCMD_RX_CSUM | RTL_CPCMD_MACSTAT_DIS,
-      RTL_RXD_LEN_GIG, 1, {0}, RTL_RXCFG_EARLYOFF },
+      RTL_RXD_LEN_GIG, 1, 0, {0}, RTL_RXCFG_EARLYOFF },
+    { RTL_HWREV_8168G, "RTL8168G/8111G", 1, RTL_TXPOLL_GIG,
+      RTL_CPCMD_TX_EN | RTL_CPCMD_PCI_MRW | RTL_CPCMD_RX_CSUM | RTL_CPCMD_MACSTAT_DIS,
+      RTL_RXD_LEN_GIG, 1, 1, {0}, RTL_RXCFG_EARLYOFFV2 },
     { RTL_HWREV_8139CPLUS, "RTL8139C+", 0, RTL_TXPOLL_CP,
       RTL_CPCMD_TX_EN | RTL_CPCMD_RX_EN,
-      RTL_RXD_LEN_CP, 0, {0}, 0 },
-    { 0, "", 0, 0, 0, 0, 0, {0}, 0 }
+      RTL_RXD_LEN_CP, 0, 0, {0}, 0 },
+    { 0, "", 0, 0, 0, 0, 0, 0, {0}, 0 }
 };
 
 int rtl8111_chip_lookup(uint32_t txcfg, rtl8111_chip *out) {

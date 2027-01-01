@@ -17,7 +17,8 @@ typedef struct {
     uint16_t cpcmd;          /* C+ command value at init */
     uint32_t rx_len_mask;    /* returned RX length bits */
     uint8_t  rx_stat_shift;  /* shift RX status right before error bits */
-    uint8_t  pad_[3];
+    uint8_t  rxdv_gated;     /* 1 = clear MISC RXDV gate before enabling RX (8168G) */
+    uint8_t  pad_[2];
     uint32_t rxcfg_extra;    /* extra RXCFG bits (early-off) */
 } rtl8111_chip;
 

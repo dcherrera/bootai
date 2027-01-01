@@ -23,6 +23,7 @@ static const uint8_t MAC_FF[6]   = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 
 #define TXCFG_8168  0x2F900700u   /* 8168E-VL (XID 2c9) with IFG bits set */
 #define TXCFG_QEMU  0x74800000u   /* QEMU rtl8139 C+ */
+#define TXCFG_8168G 0x4F000F80u   /* 8168G (XID 4c0), as read on a board */
 
 /* ---- chip table ---- */
 
@@ -38,8 +39,14 @@ static void test_chip_lookup(void) {
     CHECK(rtl8111_chip_lookup(TXCFG_QEMU, &c) == 0, "8139C+ found");
     CHECK(c.gig == 0 && c.txpoll == RTL_TXPOLL_CP && c.rx_len_mask == RTL_RXD_LEN_CP &&
           c.rx_stat_shift == 0 && (c.cpcmd & RTL_CPCMD_RX_EN), "8139C+ row");
+    CHECK(c.rxdv_gated == 0, "8139C+ no RXDV gate");
 
-    CHECK(rtl8111_chip_lookup(0x4C000000u, &c) != 0, "8168G refused (not supported yet)");
+    CHECK(rtl8111_chip_lookup(TXCFG_8168G, &c) == 0, "8168G found (TxConfig read on hardware)");
+    CHECK(strcmp(c.name, "RTL8168G/8111G") == 0 && c.gig == 1 && c.txpoll == RTL_TXPOLL_GIG &&
+          c.rx_len_mask == RTL_RXD_LEN_GIG && c.rx_stat_shift == 1, "8168G row");
+    CHECK(c.rxcfg_extra == RTL_RXCFG_EARLYOFFV2 && c.rxdv_gated == 1, "8168G early-off v2 + RXDV gate");
+    CHECK(rtl8111_chip_lookup(TXCFG_8168, &c) == 0 && c.rxdv_gated == 0, "8168E-VL no RXDV gate");
+    CHECK(rtl8111_chip_lookup(0x54000000u, &c) != 0, "8168H refused (not supported yet)");
     CHECK(rtl8111_chip_lookup(0x00000000u, &c) != 0, "hwrev 0 (8169) never matches the sentinel");
 }
 
@@ -120,8 +127,8 @@ static void test_probe_refusals(void) {
     CHECK(fake_event_index(&chip_a, EV_BUSMASTER_ON) < 0, "no bus master after failed reset");
     CHECK(strstr(fake_console(), "reset never completed") != NULL, "reset timeout message");
 
-    fake_init(&chip_a, 0x10EC, 0x8168, 0x4C000000u, MAC_8168);
-    CHECK(probe_one(&chip_a) != EFI_SUCCESS && strstr(fake_console(), "TxConfig 0x4c000000") != NULL,
+    fake_init(&chip_a, 0x10EC, 0x8168, 0x54000000u, MAC_8168);
+    CHECK(probe_one(&chip_a) != EFI_SUCCESS && strstr(fake_console(), "TxConfig 0x54000000") != NULL,
           "unknown chip refused with its TxConfig");
 
     fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_FF);
