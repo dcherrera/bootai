@@ -866,7 +866,7 @@ int ba_exec_cmd(const char *line) {
             }
             efi_print_ascii("\r\n");
             if (fsize > 2048) efi_print_ascii("  (truncated to 2KB)\r\n");
-            gBS->FreePool(buf);
+            efi_free_file(buf, fsize);
         } else {
             efi_print_ascii("  File not found\r\n");
         }
@@ -1712,6 +1712,27 @@ static void __attribute__((used)) app_main(void) {
 
     /* Auto-connect WiFi if adapter present and wifi.conf exists */
     efi_wifi_auto_connect();
+
+#ifndef PROD
+    /* serve=PORT in wifi.conf: serve at boot with nobody at the keyboard
+     * (netboot, remote boards). A key press stops it and drops to the REPL. */
+    if (efi_get_serve_port()) {
+        char cmd[16] = "serve ";
+        char digits[6];
+        int n = 0;
+        for (uint16_t v = efi_get_serve_port(); v; v /= 10) digits[n++] = (char)('0' + v % 10);
+        int i = 6;
+        while (n) cmd[i++] = digits[--n];
+        cmd[i] = 0;
+        efi_print_ascii("  serve: at boot (serve= in wifi.conf)\r\n");
+        /* The firmware's IP stack may still be applying the DHCP lease
+         * (TCP4 Configure gives EFI_NO_MAPPING); wait for an address, 30 s max. */
+        EFI_IPv4_ADDRESS ip;
+        for (int t = 0; t < 300 && efi_net_available() && efi_get_local_ip(&ip) != EFI_SUCCESS; t++)
+            gBS->Stall(100000);
+        ba_exec_cmd(cmd);
+    }
+#endif
 
 #ifdef PROD
     /* PROD mode: skip menu, boot straight into chat */

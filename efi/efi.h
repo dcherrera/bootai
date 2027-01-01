@@ -831,6 +831,7 @@ EFI_STATUS efi_fs_init(void);
 EFI_FILE_PROTOCOL *efi_fs_root(void);
 EFI_STATUS efi_file_size(const char *path, UINTN *size_out);
 EFI_STATUS efi_read_file(const char *path, void **buffer, UINTN *size);
+void efi_free_file(void *buffer, UINTN size);   /* frees an efi_read_file buffer (pages) */
 EFI_STATUS efi_write_file(const char *path, const void *data, UINTN size);
 EFI_STATUS efi_list_dir(const char *path);
 
@@ -872,6 +873,7 @@ int ba_exec_cmd(const char *line);
 
 /* API token from wifi.conf */
 const char *efi_get_api_token(void);
+uint16_t efi_get_serve_port(void);   /* serve=PORT in wifi.conf, 0 = off */
 
 /* Memory — pool manager + reclaimed BS Code/Data regions */
 void     ba_mem_init(void);
