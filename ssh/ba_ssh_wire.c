@@ -112,6 +112,16 @@ int ba_namelist_has(const uint8_t *list, size_t len, const char *name) {
     return 0;
 }
 
+int ba_namelist_next(const uint8_t *list, size_t len, size_t *pos, const uint8_t **name, size_t *nlen) {
+    size_t i = *pos;
+    if (i > len) return 0;
+    while (i < len && list[i] != ',') i++;
+    *name = list + *pos;
+    *nlen = i - *pos;
+    *pos = i + 1;
+    return 1;
+}
+
 static int b64_val(char c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
     if (c >= 'a' && c <= 'z') return c - 'a' + 26;

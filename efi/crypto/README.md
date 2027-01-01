@@ -15,3 +15,24 @@ X25519, ChaCha20, Poly1305 and Ed25519 (with SHA-512) for BootAI's SSH server (`
 
 Do not hand-edit these files. To update: fetch the release tarball, check it against the GitHub tag, copy
 the four files here flat, and update the table. `make test-ssh-crypto` runs the known-answer tests.
+
+# mlkem-native (vendored)
+
+ML-KEM-768 (FIPS 203) for the `mlkem768x25519-sha256` key exchange in `ssh/ba_ssh_transport.c`.
+
+- **Upstream:** https://github.com/pq-code-package/mlkem-native (PQCA; a fork of the Kyber reference code, with
+  CBMC proofs of memory and type safety for the C code and constant-time testing)
+- **Version:** v2.1.0 (tag commit `4d69d6b0358e678e3a694ea1bb8404a41770f68e`)
+- **Licence:** Apache-2.0 OR ISC OR MIT (`mlkem/LICENSE`, the upstream file with all three texts); BootAI uses it
+  under MIT. See `NOTICE`.
+- **What is here:** upstream `mlkem/` without `src/native/`, `src/fips202/native/`, `mlkem_native_asm.S` and
+  `README.md`: portable C only (no AVX2 or other assembly backends; BootAI runs on CPUs without AVX).
+  `mlkem/SHA256SUMS` lists every file (`cd efi/crypto/mlkem && shasum -a 256 -c SHA256SUMS`).
+- **Build:** `ba_mlkem.c` is the one compilation unit (it includes `mlkem/mlkem_native.c`); `ba_mlkem_config.h`
+  is BootAI's configuration (ML-KEM-768, namespace `ba_mlkem_`, derandomized API only, BootAI's memcpy/memset);
+  `ba_mlkem.h` is the header to include. No data relocations and no VEX instructions in the object (BootAI
+  applies no relocations). Stack: about 17 KB for one encapsulation (gcc `-fstack-usage`: 13.3 KB in
+  `indcpa_enc` plus its deepest callee).
+
+Do not hand-edit these files. To update: fetch the release tag, copy the same subset, regenerate `SHA256SUMS`,
+and run `make test-ssh-mlkem` (the NIST ACVP vectors) and `make test-ssh`.

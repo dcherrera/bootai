@@ -27,6 +27,11 @@ typedef struct {
     /* kex options */
     const char *kex_list;
     const char *cipher_list;
+    int kex_pq;                            /* out: 1 = mlkem768x25519-sha256 was used, 0 = curve25519 */
+    int bad_mlkem_key;                     /* send an ML-KEM key that fails the modulus check */
+    size_t hybrid_init_len;                /* nonzero: send a Q_C of this length instead */
+    int tamper_reply;                      /* flip a bit of the server's Q_S before using it */
+    uint32_t qc_flip;                      /* nonzero: flip bits of Q_C byte (qc_flip % len) */
     uint8_t user_seed[32];                 /* the client's Ed25519 key */
     uint8_t sign_seed[32];                 /* the key that signs (differs = forged signature) */
     /* channel results */

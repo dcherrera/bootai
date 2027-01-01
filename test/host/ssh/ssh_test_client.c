@@ -7,6 +7,7 @@
 #include "efi/ba_sha256.h"
 #include "efi/crypto/monocypher.h"
 #include "efi/crypto/monocypher-ed25519.h"
+#include "efi/crypto/ba_mlkem.h"
 
 #include <string.h>
 
@@ -15,7 +16,7 @@
 void tc_init(tc *c, ba_ssh *srv) {
     memset(c, 0, sizeof(*c));
     c->srv = srv;
-    c->kex_list = "curve25519-sha256,ext-info-c,kex-strict-c-v00@openssh.com";
+    c->kex_list = "mlkem768x25519-sha256,curve25519-sha256,ext-info-c,kex-strict-c-v00@openssh.com";
     c->cipher_list = "chacha20-poly1305@openssh.com";
     for (int i = 0; i < 32; i++) c->user_seed[i] = c->sign_seed[i] = (uint8_t)(0x40 + i);
     c->window = 1 << 20;
@@ -154,13 +155,42 @@ int tc_kex(tc *c) {
     size_t ic_len = w.len;
     tc_send(c, ic, ic_len);
 
-    uint8_t eph[32], qc[32];
+    /* The first of our kex algorithms that the server lists (RFC 4253 §7.1). */
+    ba_rd sr0;
+    uint32_t skn;
+    ba_rd_init(&sr0, c->i_s + 17, c->i_s_len - 17);
+    const uint8_t *skex = ba_rd_str(&sr0, &skn);
+    c->kex_pq = -1;
+    size_t pos = 0, nl;
+    const uint8_t *nm;
+    while (c->kex_pq < 0 && skex && ba_namelist_next((const uint8_t *)c->kex_list, strlen(c->kex_list), &pos, &nm, &nl)) {
+        char one[64];
+        if (nl >= sizeof(one)) continue;
+        memcpy(one, nm, nl);
+        one[nl] = 0;
+        if (!ba_namelist_has(skex, skn, one)) continue;
+        if (strcmp(one, "mlkem768x25519-sha256") == 0) c->kex_pq = 1;
+        else if (strcmp(one, "curve25519-sha256") == 0) c->kex_pq = 0;
+    }
+    if (c->kex_pq < 0) c->kex_pq = 0;           /* none in common: the server refuses anyway */
+
+    /* Q_C = [ML-KEM-768 encapsulation key ||] X25519 key */
+    static uint8_t qc[MLKEM768_PUBLICKEYBYTES + 32], dk[MLKEM768_SECRETKEYBYTES];
+    size_t qcl = c->kex_pq ? MLKEM768_PUBLICKEYBYTES + 32 : 32;
+    uint8_t eph[32];
     for (int i = 0; i < 32; i++) eph[i] = (uint8_t)(0x99 ^ i);
-    crypto_x25519_public_key(qc, eph);
-    uint8_t m[64];
+    if (c->kex_pq) {
+        uint8_t coins[64];
+        for (int i = 0; i < 64; i++) coins[i] = (uint8_t)(0x5a + 3 * i);
+        if (ba_mlkem_keypair_derand(qc, dk, coins) != 0) return -1;
+        if (c->bad_mlkem_key) { qc[0] = 0xff; qc[1] |= 0x0f; }   /* coefficient 4095 >= q = 3329 */
+    }
+    crypto_x25519_public_key(qc + qcl - 32, eph);
+    if (c->qc_flip) qc[c->qc_flip % qcl] ^= (uint8_t)((c->qc_flip >> 16) | 1);
+    static uint8_t m[MLKEM768_PUBLICKEYBYTES + 64];
     ba_wr_init(&w, m, sizeof(m));
     ba_wr_u8(&w, SSH_MSG_KEX_ECDH_INIT);
-    ba_wr_str(&w, qc, 32);
+    ba_wr_str(&w, qc, c->hybrid_init_len ? c->hybrid_init_len : qcl);
     tc_send(c, m, w.len);
 
     n = tc_recv(c, p, sizeof(p));
@@ -172,7 +202,9 @@ int tc_kex(tc *c) {
     const uint8_t *ks = ba_rd_str(&r, &ksn);
     const uint8_t *qs = ba_rd_str(&r, &qsn);
     const uint8_t *sg = ba_rd_str(&r, &sgn);
-    if (!ba_rd_done(&r) || qsn != 32) return -1;
+    size_t qsl = c->kex_pq ? MLKEM768_CIPHERTEXTBYTES + 32 : 32;
+    if (!ba_rd_done(&r) || qsn != qsl) return -1;
+    if (c->tamper_reply) ((uint8_t *)qs)[5] ^= 0x01;   /* a MITM flips a ciphertext bit */
     ba_rd kr;
     uint32_t an, pn;
     ba_rd_init(&kr, ks, ksn);
@@ -182,9 +214,20 @@ int tc_kex(tc *c) {
     memcpy(c->host_pk, hpk, 32);
 
     uint8_t k[32], kmp[40], h[32];
-    crypto_x25519(k, eph, qs);
+    crypto_x25519(k, eph, qs + qsl - 32);
     ba_wr_init(&w, kmp, sizeof(kmp));
-    ba_wr_mpint(&w, k, 32);
+    if (c->kex_pq) {
+        uint8_t kpq[32], kh[32];
+        if (ba_mlkem_dec(kpq, qs, dk) != 0) return -1;
+        ba_sha256_ctx kc;
+        ba_sha256_init(&kc);
+        ba_sha256_update(&kc, kpq, 32);
+        ba_sha256_update(&kc, k, 32);
+        ba_sha256_final(&kc, kh);
+        ba_wr_str(&w, kh, 32);
+    } else {
+        ba_wr_mpint(&w, k, 32);
+    }
     size_t kl = w.len;
     ba_sha256_ctx hs;
     ba_sha256_init(&hs);
@@ -193,8 +236,8 @@ int tc_kex(tc *c) {
     h_str(&hs, ic, ic_len);
     h_str(&hs, c->i_s, c->i_s_len);
     h_str(&hs, ks, ksn);
-    h_str(&hs, qc, 32);
-    h_str(&hs, qs, 32);
+    h_str(&hs, qc, qcl);
+    h_str(&hs, qs, qsl);
     ba_sha256_update(&hs, kmp, kl);
     ba_sha256_final(&hs, h);
 

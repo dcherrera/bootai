@@ -1,6 +1,7 @@
 /*
- * ba_ssh.h — BootAI's SSH-2 server core (RFC 4253/4252/4254), one algorithm per role:
- *   kex curve25519-sha256 (RFC 8731) with strict KEX (kex-strict-s-v00@openssh.com, required),
+ * ba_ssh.h — BootAI's SSH-2 server core (RFC 4253/4252/4254), one algorithm per role except kex:
+ *   kex mlkem768x25519-sha256 (post-quantum hybrid, OpenSSH 9.9+) or curve25519-sha256 (RFC 8731,
+ *   for older clients), the client's pick, with strict KEX (kex-strict-s-v00@openssh.com, required),
  *   host key ssh-ed25519, cipher chacha20-poly1305@openssh.com, no compression,
  *   user auth publickey ssh-ed25519 only, one "session" channel (exec, shell).
  *
@@ -51,13 +52,16 @@ typedef struct {
 enum {
     BA_SSH_VERSION = 0,     /* waiting for the client's identification line */
     BA_SSH_KEXINIT,         /* waiting for the client's KEXINIT */
-    BA_SSH_KEX_ECDH,        /* waiting for KEX_ECDH_INIT */
+    BA_SSH_KEX_ECDH,        /* waiting for KEX_ECDH_INIT / KEX_HYBRID_INIT (both message 30) */
     BA_SSH_NEWKEYS,         /* waiting for the client's NEWKEYS */
     BA_SSH_SERVICE,         /* waiting for SERVICE_REQUEST ssh-userauth */
     BA_SSH_AUTH,            /* user auth */
     BA_SSH_CONNECTED,       /* authenticated: channels */
     BA_SSH_CLOSED
 };
+
+/* Key exchange algorithms */
+enum { BA_SSH_KEX_CURVE25519 = 1, BA_SSH_KEX_MLKEM768X25519 };
 
 /* Channel modes */
 enum { BA_CH_NONE = 0, BA_CH_OPEN, BA_CH_EXEC, BA_CH_SHELL, BA_CH_CLOSED };
@@ -80,6 +84,7 @@ typedef struct {
     uint8_t i_s[512];
     size_t i_s_len;
     uint8_t session_id[32];
+    int kex;                       /* BA_SSH_KEX_*: the algorithm the client picked */
 
     /* packet layer */
     uint32_t seq_in, seq_out;

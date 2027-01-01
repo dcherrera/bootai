@@ -6,6 +6,8 @@
  *   auth:       unknown key, a forged signature for an authorized key, too many tries
  *   integrity:  a flipped ciphertext bit, a replayed packet, a bad length: connection dropped
  *   kex:        no strict KEX, a message before KEXINIT (Terrapin), other ciphers: refused
+ *   pq:         mlkem768x25519-sha256 negotiated (client order), curve25519 fallback, bad ML-KEM
+ *               key / wrong init length refused, a tampered reply fails the host signature
  *   order:      a channel before auth, a service other than ssh-userauth: refused
  *   framing:    a packet cut short waits, then completes; a huge length is refused
  *   window:     output never exceeds the client's window and resumes on WINDOW_ADJUST
@@ -19,6 +21,7 @@
 #include "ssh/ba_ssh_keys.h"
 #include "efi/crypto/monocypher.h"
 #include "efi/crypto/monocypher-ed25519.h"
+#include "efi/crypto/ba_mlkem.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -186,13 +189,69 @@ static void test_kex_rules(void) {
     fresh();
     cl.kex_list = "ecdh-sha2-nistp256,kex-strict-c-v00@openssh.com";
     tc_version(&cl);
-    CHECK(tc_kex(&cl) != 0 && closed(), "kex: no curve25519-sha256 refused");
+    CHECK(tc_kex(&cl) != 0 && closed() && strstr(srv.close_reason, "no common kex"),
+          "kex: neither mlkem768x25519-sha256 nor curve25519-sha256 refused");
 
     fresh();
     tc_version(&cl);
     uint8_t ign[8] = { SSH_MSG_IGNORE, 0, 0, 0, 0 };
     tc_send(&cl, ign, 5);                       /* Terrapin-style: a message before KEXINIT */
     CHECK(closed() && strstr(srv.close_reason, "strict"), "kex: IGNORE before KEXINIT refused (strict KEX)");
+}
+
+/* One session with the given client kex list; 0 if it ends authenticated with exec output. */
+static int pq_session(const char *kex_list) {
+    fresh();
+    if (kex_list) cl.kex_list = kex_list;
+    if (tc_connect(&cl) != 0 || tc_open(&cl) != 0) return -1;
+    tc_exec_req(&cl, "meminfo");
+    tc_collect(&cl);
+    return cl.exit_status == 0 && cl.data_len == 19 ? 0 : -1;
+}
+
+static void test_pq_kex(void) {
+    fresh();
+    tc_version(&cl);
+    uint8_t p[4096];
+    int n = tc_recv(&cl, p, sizeof(p));
+    const char *want = "mlkem768x25519-sha256,curve25519-sha256,kex-strict-s-v00@openssh.com";
+    CHECK(n > 21 && ba_be32(p + 17) == strlen(want) && memcmp(p + 21, want, strlen(want)) == 0,
+          "pq: server offers mlkem768x25519-sha256 first, curve25519-sha256 as fallback");
+
+    CHECK(pq_session(0) == 0 && cl.kex_pq == 1 && srv.kex == BA_SSH_KEX_MLKEM768X25519,
+          "pq: an OpenSSH-order client gets mlkem768x25519-sha256, auth + exec work");
+    CHECK(pq_session("mlkem768x25519-sha256,kex-strict-c-v00@openssh.com") == 0 && srv.kex == BA_SSH_KEX_MLKEM768X25519,
+          "pq: a hybrid-only client works");
+    CHECK(pq_session("curve25519-sha256,ext-info-c,kex-strict-c-v00@openssh.com") == 0 && cl.kex_pq == 0 &&
+          srv.kex == BA_SSH_KEX_CURVE25519, "pq: an older client (curve25519-sha256 only) still works");
+    CHECK(pq_session("sntrup761x25519-sha512,curve25519-sha256,mlkem768x25519-sha256,kex-strict-c-v00@openssh.com") == 0 &&
+          srv.kex == BA_SSH_KEX_CURVE25519, "pq: the client's order decides (curve25519 listed first wins)");
+
+    fresh();
+    cl.bad_mlkem_key = 1;
+    tc_version(&cl);
+    CHECK(tc_kex(&cl) != 0 && closed() && strstr(srv.close_reason, "ML-KEM key"),
+          "pq: an encapsulation key failing the FIPS 203 modulus check is refused");
+
+    fresh();
+    cl.hybrid_init_len = 32;
+    tc_version(&cl);
+    CHECK(tc_kex(&cl) != 0 && closed() && strstr(srv.close_reason, "KEX_HYBRID_INIT"),
+          "pq: a curve25519-sized init under the hybrid is refused");
+    fresh();
+    cl.hybrid_init_len = MLKEM768_PUBLICKEYBYTES + 31;
+    tc_version(&cl);
+    CHECK(tc_kex(&cl) != 0 && closed() && strstr(srv.close_reason, "KEX_HYBRID_INIT"),
+          "pq: a hybrid init one byte short is refused");
+
+    fresh();
+    cl.tamper_reply = 1;
+    tc_version(&cl);
+    CHECK(tc_kex(&cl) == -2, "pq: a flipped ciphertext bit in the server's reply fails the host signature");
+
+    fresh();
+    cl.qc_flip = 100 | (0x40u << 16);           /* the client's key, changed after it was made */
+    CHECK(tc_connect(&cl) != 0 && !srv.authed, "pq: a changed encapsulation key gives no shared keys, no session");
 }
 
 static void test_order(void) {
@@ -368,6 +427,16 @@ static void test_fuzz(void) {
         if (it % 4 == 0) for (size_t i = 17; i + 4 <= n; i += 4) ba_put_be32(ic + i, (uint32_t)(xs() % 64));
         tc_send(&cl, ic, n);
     }
+    for (int it = 0; it < 300; it++) {             /* mutated hybrid inits: length, bytes, bad key */
+        fresh();
+        tc_version(&cl);
+        if (it % 3 == 0) cl.hybrid_init_len = (size_t)(xs() % 1400);
+        if (it % 3 == 1) cl.qc_flip = (uint32_t)xs() | 1;
+        if (it % 5 == 0) cl.bad_mlkem_key = 1;
+        if (it % 7 == 0) cl.tamper_reply = 1;
+        tc_kex(&cl);
+        tc_auth(&cl);
+    }
     for (int it = 0; it < 2000; it++) {            /* random sealed packets after auth */
         fresh();
         tc_connect(&cl);
@@ -383,7 +452,7 @@ static void test_fuzz(void) {
             tc_collect(&cl);
         }
     }
-    CHECK(!crashes_would_abort, "fuzz: 7000 sessions of garbage, mutated kex and random packets, no crash");
+    CHECK(!crashes_would_abort, "fuzz: 7300 sessions of garbage, mutated kex, mutated hybrid inits and random packets, no crash");
 }
 
 int main(void) {
@@ -391,6 +460,7 @@ int main(void) {
     test_auth();
     test_integrity();
     test_kex_rules();
+    test_pq_kex();
     test_order();
     test_framing();
     test_window();
