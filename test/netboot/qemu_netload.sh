@@ -2,7 +2,8 @@
 # qemu_netload.sh — headless QEMU: model weights over HTTP (ns_tcp + ba_http_fetch),
 # SHA-256 checked against the manifest, then served on /v1/chat/completions.
 #
-#   test/netboot/qemu_netload.sh ok        # model= in the config: fetched, checked, chat answers
+#   test/netboot/qemu_netload.sh ok        # model= in the config: fetched, checked, chat answers,
+#                                          /v1/models names it
 #   test/netboot/qemu_netload.sh corrupt   # one byte of model.btw flipped: sha256 mismatch, nothing loaded
 #   test/netboot/qemu_netload.sh missing   # model= names a folder the server doesn't have: nothing loaded
 #
@@ -71,11 +72,12 @@ spid=$!
     -serial file:"$log" 2>"$OUT/qemu-netload-$mode.err" </dev/null &
 pid=$!
 
-reply=
+reply= models=
 for (( t = 0; t < TIMEOUT; t++ )); do
     kill -0 "$pid" 2>/dev/null || break
     if grep -q "HTTP server listening" "$log" 2>/dev/null; then
         sleep 2
+        models=$(curl -s --max-time 15 "http://127.0.0.1:$HPORT/v1/models")
         reply=$(curl -s --max-time 120 -H 'Content-Type: application/json' \
             -d '{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":8}' \
             "http://127.0.0.1:$HPORT/v1/chat/completions")
@@ -90,7 +92,7 @@ ok=0
 case $mode in
 ok)
     grep -q "model: sha256 ok" "$log" && grep -q "netload: loaded" "$log" &&
-        [[ $reply == *'"content"'* ]] && ok=1 ;;
+        [[ $reply == *'"content"'* && $models == *'"id":"bootai-m"'* ]] && ok=1 ;;
 corrupt)
     grep -q "sha256 MISMATCH on model.btw" "$log" && ! grep -q "netload: loaded" "$log" &&
         grep -q "HTTP server listening" "$log" && ok=1 ;;

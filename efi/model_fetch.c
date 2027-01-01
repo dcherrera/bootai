@@ -16,6 +16,25 @@ const char *efi_get_model_store(void);
 
 #define URL_MAX 512
 
+char g_model_id[64] = "bootai";
+
+/* "bootai-" + the last path component of name (a URL's folder, or a name) */
+void ba_set_model_id(const char *name) {
+    const char *start = name, *end = name;
+    for (const char *p = name; *p; p++) {
+        if (*p == '/' && p[1]) start = p + 1;
+        if (*p != '/') end = p + 1;
+    }
+    const char *pre = "bootai-";
+    int n = 0;
+    while (pre[n]) { g_model_id[n] = pre[n]; n++; }
+    for (const char *p = start; p < end && n < (int)sizeof(g_model_id) - 1; p++) {
+        char c = *p;
+        g_model_id[n++] = (c == '"' || c == '\\' || c < ' ') ? '_' : c;
+    }
+    g_model_id[n] = 0;
+}
+
 static int url_join(char *dst, const char *base, const char *a, const char *b) {
     int n = 0;
     for (const char *parts[3] = { base, a, b }, **pp = parts; pp < parts + 3; pp++)
@@ -162,6 +181,7 @@ int ba_netload(const char *spec) {
     if (g_model) ba_model_free(g_model);
     g_model = m;
     g_tok = t;
+    ba_set_model_id(s);
     efi_print_ascii("  netload: loaded ");
     print_u64((uint64_t)m->config.n_layers);
     efi_print_ascii(" layers, ");

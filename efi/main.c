@@ -427,6 +427,7 @@ static int load_model(const char *name) {
         return 0;
     }
     efi_print_ascii("  Vocab loaded.\r\n");
+    ba_set_model_id(name);
 
     return 1;
 }

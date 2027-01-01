@@ -39,6 +39,10 @@ int ba_manifest_find(const ba_manifest_entry *e, int n, const char *name);
  */
 int ba_netload(const char *spec);
 
+/* The id /v1/models reports: "bootai-<name>" of the last model loaded */
+extern char g_model_id[64];
+void ba_set_model_id(const char *name);
+
 /* Fetch one URL, print its size and SHA-256, free it (link check) */
 int ba_netget(const char *url);
 
