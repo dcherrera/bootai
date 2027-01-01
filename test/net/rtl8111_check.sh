@@ -45,8 +45,12 @@ n=0 bad=0 bytes=0 slow=0
 t0=$(date +%s)
 while (( $(date +%s) - t0 < soak )); do
     r=$(curl -s --max-time 10 -o /dev/null -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}' "$base/api/log?offset=0")
+    rc=$?
     set -- $r
-    if [[ $1 == 200 ]]; then bytes=$((bytes + $2)); else bad=$((bad + 1)); fi
+    if [[ $1 == 200 ]]; then bytes=$((bytes + $2)); else
+        bad=$((bad + 1))
+        (( bad <= 5 )) && echo "  failed request $n: curl exit $rc, code $1, $2 bytes, first byte $3 s, total $4 s"
+    fi
     (( n < 3 )) && echo "  request $n: code $1, $2 bytes, first byte $3 s, total $4 s"
     awk "BEGIN{exit !($3 > 1.0)}" && slow=$((slow + 1))   # a zero TCP window shows as ~5 s
     n=$((n + 1))
