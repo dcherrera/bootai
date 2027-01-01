@@ -132,7 +132,7 @@ curl -H "Authorization: Bearer bootai" http://<DELL_IP>:8080/api/log
 
 **Important:** Do NOT run `make run` or any QEMU commands from Claude — they are interactive. Build only, never run.
 
-See `docs/architecture/management-api.md` for full API documentation.
+See `efi/mgmt_api.c` for the API.
 
 ## Flashing USB
 
