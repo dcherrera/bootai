@@ -7,6 +7,8 @@
  *   hold:   a command waits while the app holds the session; forwarded data still flows;
  *           it runs once released
  *   shell:  several lines in one packet run in order, then EOF ends the shell
+ *   stdin:  a command that reads the channel (push, plan 5.1): 3 MB across window adjusts reach
+ *           the app in order, EOF ends it with the app's status; no stdin in a shell
  */
 
 #include "test/host/ssh/ssh_test_client.h"
@@ -35,11 +37,23 @@ static int test_random(void *ctx, uint8_t *out, size_t n) {
 }
 
 static int n_exec;
+static uint64_t in_bytes, in_sum;          /* stdin: bytes seen, position-weighted sum */
 static int test_exec(void *ctx, const char *cmd, char *out, size_t cap, size_t *len) {
     (void)ctx;
     n_exec++;
+    if (strcmp(cmd, "push") == 0) { in_bytes = in_sum = 0; *len = 0; return BA_SSH_EXEC_STDIN; }
     *len = (size_t)snprintf(out, cap, "[%s]", cmd);
     return 0;
+}
+static void test_stdin_data(void *ctx, const uint8_t *d, size_t n) {
+    (void)ctx;
+    for (size_t i = 0; i < n; i++) in_sum += (uint64_t)d[i] * ((in_bytes + i) % 251 + 1);
+    in_bytes += n;
+}
+static int test_stdin_end(void *ctx, char *out, size_t cap, size_t *len) {
+    (void)ctx;
+    *len = (size_t)snprintf(out, cap, "got %llu", (unsigned long long)in_bytes);
+    return in_bytes == 3000000 ? 0 : 5;
 }
 
 /* The fake app behind the forward: 127.0.0.1:8080 only, 4096-byte window, echoes on EOF */
@@ -81,6 +95,8 @@ static void fresh(void) {
     cfg.fwd_open = fwd_open;
     cfg.fwd_data = fwd_data;
     cfg.fwd_end = fwd_end;
+    cfg.stdin_data = test_stdin_data;
+    cfg.stdin_end = test_stdin_end;
     ba_ssh_init(&srv, &cfg);
     tc_init(&cl, &srv);
     n_exec = 0;
@@ -305,10 +321,76 @@ static void test_shell(void) {
     CHECK(status == 0 && cl.got_close, "shell: EOF ends it once the last line ran");
 }
 
+static void shell_req(void) {
+    uint8_t m[64];
+    ba_wr w;
+    ba_wr_init(&w, m, sizeof(m));
+    ba_wr_u8(&w, SSH_MSG_CHANNEL_REQUEST);
+    ba_wr_u32(&w, 0);
+    ba_wr_cstr(&w, "shell");
+    ba_wr_u8(&w, 0);
+    tc_send(&cl, m, w.len);
+}
+
+static void test_stdin(void) {
+    fresh();
+    cl.window = 1u << 20;
+    tc_connect(&cl);
+    tc_open(&cl);
+    tc_exec_req(&cl, "push");
+    static uint8_t chunk[32768];
+    uint64_t want_sum = 0;
+    size_t sent = 0;
+    while (sent < 3000000 && !closed()) {
+        size_t k = 3000000 - sent < sizeof(chunk) ? 3000000 - sent : sizeof(chunk);
+        for (size_t i = 0; i < k; i++) {
+            chunk[i] = (uint8_t)((sent + i) * 7 + 3);
+            want_sum += (uint64_t)chunk[i] * ((sent + i) % 251 + 1);
+        }
+        chan_data(0, chunk, k);             /* the core's WINDOW_ADJUSTs keep its 2 MB window open */
+        sent += k;
+    }
+    CHECK(!closed() && in_bytes == 3000000 && in_sum == want_sum, "stdin: 3 MB in 32 KB packets reach the app in order");
+    CHECK(srv.ch_stdin && !srv.ch_finish, "stdin: the command waits for EOF");
+    chan_msg(SSH_MSG_CHANNEL_EOF, 0);
+    ba_ssh_poll(&srv);
+    tc_pull(&cl);
+    tc_collect(&cl);
+    CHECK(cl.exit_status == 0 && cl.data_len == 11 && memcmp(cl.data, "got 3000000", 11) == 0 && cl.got_close,
+          "stdin: EOF ends it with the app's output and status");
+
+    fresh();
+    tc_connect(&cl);
+    tc_open(&cl);
+    tc_exec_req(&cl, "push");
+    chan_data(0, "short", 5);
+    chan_msg(SSH_MSG_CHANNEL_EOF, 0);
+    ba_ssh_poll(&srv);
+    tc_pull(&cl);
+    tc_collect(&cl);
+    CHECK(cl.exit_status == 5, "stdin: the app's failure status comes back");
+
+    fresh();
+    tc_connect(&cl);
+    tc_open(&cl);
+    shell_req();
+    chan_data(0, "push\n", 5);
+    int status = -1;
+    chan_msg(SSH_MSG_CHANNEL_EOF, 0);
+    for (int i = 0; i < 4; i++) {
+        ba_ssh_poll(&srv);
+        tc_pull(&cl);
+        tc_collect(&cl);
+        if (cl.exit_status >= 0) status = cl.exit_status;
+    }
+    CHECK(!srv.ch_stdin && status == 0 && in_bytes == 0, "stdin: not in a shell (the line runs, reads nothing)");
+}
+
 int main(void) {
     test_fwd();
     test_hold();
     test_shell();
+    test_stdin();
     printf(fails ? "%d FAILED\n" : "all ok\n", fails);
     return fails ? 1 : 0;
 }

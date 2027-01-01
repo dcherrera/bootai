@@ -28,6 +28,7 @@
 #include "efi/ba_entropy.h"
 #include "efi/ssh_server.h"
 #include "efi/http_vslot.h"
+#include "efi/ba_reload.h"
 #include "ssh/ba_ssh.h"
 #include "ssh/ba_ssh_keys.h"
 
@@ -75,7 +76,9 @@ typedef struct {
 static ba_ssh_config g_cfg;
 static ssh_sess g_s[SSH_SESSIONS];
 static ssh_vconn g_vc[SSH_SESSIONS][BA_SSH_MAX_FWD];
-static int g_after_session;        /* 1 = reboot, 2 = shutdown once the output is sent */
+static int g_after_session;        /* 1 = reboot, 2 = shutdown, 3 = hot reload, once the output is sent */
+static ssh_sess *g_cur;            /* the session being fed (whose command is running) */
+static ssh_sess *g_after_owner;    /* the session that asked for it */
 
 static struct { uint8_t ip[4]; int fails; uint64_t until_ms; } g_backoff[BACKOFF_SLOTS];
 
@@ -192,18 +195,44 @@ static int exec_log(const char *arg, char *out, size_t cap, size_t *len) {
     return 0;
 }
 
+static int word_is(const char *cmd, const char *w) {
+    while (*w) if (*cmd++ != *w++) return 0;
+    return *cmd == 0 || *cmd == ' ';
+}
+
 static int cb_exec(void *ctx, const char *cmd, char *out, size_t cap, size_t *len) {
     (void)ctx;
-    if (cmd[0] == 'l' && cmd[1] == 'o' && cmd[2] == 'g' && (cmd[3] == 0 || cmd[3] == ' '))
-        return exec_log(cmd + 3, out, cap, len);
+    if (word_is(cmd, "log")) return exec_log(cmd + 3, out, cap, len);
+    if (word_is(cmd, "push")) {                  /* the image comes on stdin (plan 5.1) */
+        if (g_after_session) { *len = 0; return 1; }
+        return ba_push_begin(cmd + 4, out, cap, len);
+    }
     efi_capture_begin(out, cap);
-    g_api_context = 1;
-    int r = ba_exec_cmd(cmd);
-    g_api_context = 0;
+    int r;
+    if (word_is(cmd, "reload")) {                /* plan 5.2: starts once this reply is out */
+        r = g_after_session ? 1 : ba_reload_cmd(cmd + 6, 1);
+        if (r == 0 && ba_reload_pending()) { g_after_session = 3; g_after_owner = g_cur; }
+    } else {
+        g_api_context = 1;
+        r = ba_exec_cmd(cmd);
+        g_api_context = 0;
+        if (r == -2) r = BA_SSH_EXEC_BLOCKED;
+        else r = 0;
+        if (g_reboot_pending) { g_after_session = 1; g_after_owner = g_cur; }
+        if (g_shutdown_pending) { g_after_session = 2; g_after_owner = g_cur; }
+    }
     *len = efi_capture_end();
-    if (g_reboot_pending) g_after_session = 1;
-    if (g_shutdown_pending) g_after_session = 2;
-    return r == -2 ? BA_SSH_EXEC_BLOCKED : 0;
+    return r;
+}
+
+static void cb_stdin_data(void *ctx, const uint8_t *d, size_t n) {
+    (void)ctx;
+    ba_push_data(d, n);
+}
+
+static int cb_stdin_end(void *ctx, char *out, size_t cap, size_t *len) {
+    (void)ctx;
+    return ba_push_end(out, cap, len);
 }
 
 /* ---- direct-tcpip: forwards into the HTTP server ---- */
@@ -353,6 +382,8 @@ void ba_ssh_server_start(void) {
     g_cfg.fwd_open = CODE_ADDR(cb_fwd_open);
     g_cfg.fwd_data = CODE_ADDR(cb_fwd_data);
     g_cfg.fwd_end = CODE_ADDR(cb_fwd_end);
+    g_cfg.stdin_data = CODE_ADDR(cb_stdin_data);
+    g_cfg.stdin_end = CODE_ADDR(cb_stdin_end);
     if (ns_tcp_listen(g_port, SSH_SESSIONS) != 0) {
         efi_print_ascii("  ssh: NOT started: no listener slot\r\n");
         return;
@@ -368,6 +399,7 @@ void ba_ssh_server_start(void) {
     efi_print_ascii(msg);
     efi_print_ascii(nk == 1 ? ", 1 key\r\n" : ", keys\r\n");
     ba_ssh_server_hostkey();
+    ba_reload_healthy();                    /* after a hot reload: SSH is back, watchdog off */
 }
 
 /* ---- source checks + backoff ---- */
@@ -416,6 +448,7 @@ static void end_session(ssh_sess *S) {
 /* Move bytes both ways for one session until nothing moves. Returns 0 once the session ended. */
 static int session_io(ssh_sess *S) {
     if (!S->conn) return 0;
+    g_cur = S;
     for (int round = 0; round < 64; round++) {
         const uint8_t *o;
         size_t on = ba_ssh_out(&S->ssh, &o);
@@ -488,9 +521,12 @@ void ba_ssh_server_poll(void) {
     if (!g_listening || g_in_poll) return;
     g_in_poll = 1;
     accept_one();
-    int live = 0;
-    for (int i = 0; i < SSH_SESSIONS; i++) live += session_io(&g_s[i]);
-    if (!live && g_after_session) {
+    for (int i = 0; i < SSH_SESSIONS; i++) session_io(&g_s[i]);
+    if (g_after_session && (!g_after_owner || !g_after_owner->conn)) {
+        /* the asking session has its answer: drop the others, then act */
+        for (int i = 0; i < SSH_SESSIONS; i++)
+            if (g_s[i].conn) end_session(&g_s[i]);
+        if (g_after_session == 3) { ns_tcp_unlisten(g_port); g_listening = 0; ba_reload_now(); }
         if (g_after_session == 2) efi_shutdown();
         efi_reboot();
     }

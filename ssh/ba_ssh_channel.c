@@ -42,6 +42,7 @@ static void ch_write_str(ba_ssh *s, const char *str) {
     ch_write(s, str, n);
 }
 
+/* Run cmd (or, with cmd NULL, finish a stdin command) with its output into the queue */
 static int run_command(ba_ssh *s, const char *cmd) {
     const char *trunc = "\r\n[output truncated]\r\n";
     ch_compact(s);
@@ -50,7 +51,9 @@ static int run_command(ba_ssh *s, const char *cmd) {
     size_t got = 0;
     int rc = 0;
     if (room > reserve) {
-        rc = s->cfg->exec(s->cfg->ctx, cmd, (char *)s->chan_out + s->chan_len, room - reserve, &got);
+        char *o = (char *)s->chan_out + s->chan_len;
+        rc = cmd ? s->cfg->exec(s->cfg->ctx, cmd, o, room - reserve, &got)
+                 : s->cfg->stdin_end(s->cfg->ctx, o, room - reserve, &got);
         if (got > room - reserve) got = room - reserve;
         s->chan_len += got;
         if (got == room - reserve) ch_write_str(s, trunc);
@@ -59,7 +62,14 @@ static int run_command(ba_ssh *s, const char *cmd) {
         rc = 1;
     }
     if (rc == BA_SSH_EXEC_BLOCKED) ch_write_str(s, "command blocked (interactive)\r\n");
-    ba_ssh_log(s, "ssh: exec ", cmd);
+    if (cmd) ba_ssh_log(s, "ssh: exec ", cmd);
+    if (rc == BA_SSH_EXEC_STDIN) {
+        if (cmd && s->ch_mode == BA_CH_EXEC && s->cfg->stdin_data && s->cfg->stdin_end) {
+            s->ch_stdin = 1;
+            return BA_SSH_EXEC_STDIN;
+        }
+        rc = 1;                              /* no stdin in a shell, or no callbacks */
+    }
     return rc == 0 ? 0 : rc == BA_SSH_EXEC_BLOCKED ? 126 : (rc > 0 && rc < 256 ? rc : 1);
 }
 
@@ -251,6 +261,7 @@ static void on_data(ba_ssh *s, ba_rd *r) {
         ba_ssh_send_packet(s, b, 9);
     }
     if (s->ch_mode == BA_CH_SHELL) shell_input(s, d, n);
+    else if (s->ch_stdin && !s->ch_eof_in && n) s->cfg->stdin_data(s->cfg->ctx, d, n);
 }
 
 static void fwd_send_close(ba_ssh *s, ba_ssh_fwd *f) {
@@ -384,10 +395,19 @@ static void run_pending(ba_ssh *s) {
     if (s->cmd_pending) {
         s->cmd_pending = 0;
         s->line_len = 0;
-        if (s->ch_mode == BA_CH_EXEC) { ch_finish(s, run_command(s, s->line)); return; }
+        if (s->ch_mode == BA_CH_EXEC) {
+            int st = run_command(s, s->line);
+            if (st != BA_SSH_EXEC_STDIN) ch_finish(s, st);
+            return;
+        }
         if (s->ch_mode != BA_CH_SHELL) return;
         run_command(s, s->line);
         ch_write_str(s, PROMPT);
+    }
+    if (s->ch_stdin && s->ch_eof_in && !s->ch_finish) {
+        s->ch_stdin = 0;
+        ch_finish(s, run_command(s, 0));
+        return;
     }
     if (s->ch_mode != BA_CH_SHELL) return;
     while (!s->cmd_pending && s->sh_rest_len && !s->ch_finish) {
