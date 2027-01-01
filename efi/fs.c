@@ -131,6 +131,12 @@ static void print_hex_status(EFI_STATUS s) {
     efi_print_ascii(buf);
 }
 
+/* efi_read_file allocates with AllocatePages, so FreePool on its buffer is
+ * invalid (OVMF asserts and hangs). */
+void efi_free_file(void *buffer, UINTN size) {
+    if (buffer && size) gBS->FreePages((uint64_t)(UINTN)buffer, (size + 4095) / 4096);
+}
+
 EFI_STATUS efi_read_file(const char *path, void **buffer, UINTN *size) {
     if (!fs_root || !path || !buffer || !size) return EFI_NOT_FOUND;
 

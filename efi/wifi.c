@@ -391,6 +391,12 @@ const char *efi_get_api_token(void) {
     return g_api_token[0] ? g_api_token : 0;
 }
 
+/* ---- serve=PORT: serve the HTTP/management API at boot (headless) ---- */
+
+static uint16_t g_serve_port = 0;
+
+uint16_t efi_get_serve_port(void) { return g_serve_port; }
+
 /* ---- Config file parser ---- */
 
 #define MAX_WIFI_NETWORKS 16
@@ -441,6 +447,19 @@ static int parse_wifi_conf(const char *data, UINTN size, wifi_network_entry *ent
             if (vlen > 127) vlen = 127;
             wifi_memcpy(g_api_token, val, (UINTN)vlen);
             g_api_token[vlen] = '\0';
+            p = line_end;
+            while (p < end && (*p == '\n' || *p == '\r')) p++;
+            continue;
+        }
+
+        /* Check for serve=PORT (outside [network] blocks) */
+        if (!in_network && trimmed_len > 6 && wifi_strncmp(ls, "serve=", 6) == 0) {
+            const char *v = ls + 6;
+            uint32_t port = 0;
+            while (v < line_end && *v >= '0' && *v <= '9' && port < 65536)
+                port = port * 10 + (uint32_t)(*v++ - '0');
+            while (v < line_end && (*v == ' ' || *v == '\t')) v++;
+            g_serve_port = (v == line_end && port > 0 && port < 65536) ? (uint16_t)port : 0;
             p = line_end;
             while (p < end && (*p == '\n' || *p == '\r')) p++;
             continue;
@@ -502,7 +521,7 @@ void efi_wifi_auto_connect(void) {
     if (status == EFI_SUCCESS && buf && size > 0) {
         wifi_memset(entries, 0, sizeof(entries));
         n_entries = parse_wifi_conf((const char *)buf, size, entries, MAX_WIFI_NETWORKS);
-        gBS->FreePool(buf);
+        efi_free_file(buf, size);
     }
 
     /* Now check for WiFi adapter — api_token is already loaded above */
@@ -545,7 +564,7 @@ void efi_wifi_save(const char *ssid, const char *password) {
                 efi_print_ascii("  ");
                 efi_print_ascii(ssid);
                 efi_print_ascii(" already in wifi.conf\r\n");
-                gBS->FreePool(existing_buf);
+                efi_free_file(existing_buf, existing_size);
                 return;
             }
         }
@@ -586,7 +605,7 @@ void efi_wifi_save(const char *ssid, const char *password) {
     void *write_buf = 0;
     EFI_STATUS status = gBS->AllocatePool(EfiLoaderData, total_size + 1, &write_buf);
     if (status != EFI_SUCCESS) {
-        if (existing_buf) gBS->FreePool(existing_buf);
+        if (existing_buf) efi_free_file(existing_buf, existing_size);
         return;
     }
 
@@ -600,7 +619,7 @@ void efi_wifi_save(const char *ssid, const char *password) {
     /* Write back */
     status = efi_write_file("\\wifi.conf", write_buf, total_size);
     gBS->FreePool(write_buf);
-    if (existing_buf) gBS->FreePool(existing_buf);
+    if (existing_buf) efi_free_file(existing_buf, existing_size);
 
     if (status == EFI_SUCCESS) {
         efi_print_ascii("  Saved ");

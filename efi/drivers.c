@@ -126,7 +126,7 @@ void efi_load_drivers(void) {
 
         /* We need to read using the full path — use the file protocol directly */
         if (file_buf) {
-            gBS->FreePool(file_buf);
+            efi_free_file(file_buf, file_size);
             file_buf = 0;
         }
 
