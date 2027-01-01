@@ -27,17 +27,38 @@ static void varied(void) {
     for (int i = 0; i < BA_JITTER_SAMPLES; i++) s[i] = 300 + rnd() % 97;
 }
 
+/* window at w: exactly n samples with low byte 0x88, spread evenly (no long runs); the others
+ * have low bytes 0x00-0x60, each different from its neighbour */
+static void skew(int w, int n) {
+    int m = BA_APT_WINDOW - n;   /* m divides by gcd(m, 512), so exactly m slots fall below m */
+    for (int j = 0; j < BA_APT_WINDOW; j++)
+        s[w + j] = (j * m) % BA_APT_WINDOW < m ? 0x200u + (uint32_t)(j % 97) : 0x188u;
+}
+
 int main(void) {
     varied();
     CHECK(ba_jitter_health(s, BA_JITTER_SAMPLES) == 0, "health: varied samples pass");
 
     varied();
     for (int i = 700; i < 700 + BA_RCT_CUTOFF; i++) s[i] = 333;
-    CHECK(ba_jitter_health(s, BA_JITTER_SAMPLES) == -1, "health: a stuck run of 41 fails the repetition count test");
+    CHECK(ba_jitter_health(s, BA_JITTER_SAMPLES) == -1, "health: a stuck run of BA_RCT_CUTOFF fails the repetition count test");
 
     varied();
-    for (int i = 1024; i < 1024 + BA_APT_WINDOW; i++) s[i] = (i % 8) ? 0x1234 : rnd();
-    CHECK(ba_jitter_health(s, BA_JITTER_SAMPLES) == -2, "health: one value in 7/8 of a window fails the proportion test");
+    for (int i = 1024; i < 1024 + BA_APT_WINDOW; i++) s[i] = (i % 16) ? 0x1234 : 0x1200 + i % 97;
+    CHECK(ba_jitter_health(s, BA_JITTER_SAMPLES) == -2, "health: one value in 15/16 of a window fails the proportion test");
+
+    /* a real board: one low byte in 380 of 512 in every window (measured worst) must pass */
+    varied();
+    for (int w = 0; w < BA_JITTER_SAMPLES; w += BA_APT_WINDOW) skew(w, 380);
+    CHECK(ba_jitter_health(s, BA_JITTER_SAMPLES) == 0, "health: a board-like skew (380/512 one value) passes");
+
+    /* the APT boundary: BA_APT_CUTOFF of one value passes, one more fails */
+    for (int extra = 0; extra < 2; extra++) {
+        varied();
+        skew(0, BA_APT_CUTOFF + extra);
+        CHECK(ba_jitter_health(s, BA_JITTER_SAMPLES) == (extra ? -2 : 0),
+              extra ? "health: BA_APT_CUTOFF + 1 of one value fails" : "health: BA_APT_CUTOFF of one value passes");
+    }
 
     for (int i = 0; i < BA_JITTER_SAMPLES; i++) s[i] = (uint32_t)i * 256u + 7u;  /* low byte constant */
     CHECK(ba_jitter_health(s, BA_JITTER_SAMPLES) != 0, "health: samples whose low byte never changes fail");

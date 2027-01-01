@@ -3,9 +3,11 @@
  * ChaCha20 DRBG (fast key erasure). Platform-independent; efi/ba_entropy.c gathers the samples
  * (TSC jitter) and the firmware's EFI_RNG_PROTOCOL output, when there is one.
  *
- * Health tests follow NIST SP 800-90B §4.4 with an assumed min-entropy of 0.5 bit per sample:
- *   repetition count test: 41 identical samples in a row fail it
- *   adaptive proportion test: one value more than 410 times in a 512-sample window fails it
+ * Health tests follow NIST SP 800-90B §4.4 with an assumed min-entropy of 0.25 bit per sample
+ * (about half the 0.43 bit measured on a Pentium 2117U board, worst 512-sample window 380/512):
+ *   repetition count test: 81 identical samples in a row fail it (1 + 20/H)
+ *   adaptive proportion test: one value more than 468 times in a 512-sample window fails it
+ *   (critbinom(512, 2^-H, 1 - 2^-20))
  * A failed test leaves the DRBG unseeded: no output, so SSH refuses rather than run weak.
  */
 
@@ -15,10 +17,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define BA_JITTER_SAMPLES 2048       /* per (re)seed: 4x the 512 needed at 0.5 bit each */
-#define BA_RCT_CUTOFF     41
+#define BA_JITTER_SAMPLES 2048       /* per (re)seed: 2x the 1024 needed at 0.25 bit each */
+#define BA_RCT_CUTOFF     81
 #define BA_APT_WINDOW     512
-#define BA_APT_CUTOFF     410
+#define BA_APT_CUTOFF     468
 
 typedef struct {
     uint8_t key[32];
