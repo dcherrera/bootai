@@ -11,8 +11,12 @@
 #include "../model/model.h"
 #include "../model/ingot_decode.h"
 #include "../model/st_to_btw.h"
+#include "ba_ap.h"
 
 void *memcpy(void *dest, const void *src, size_t n);
+
+/* efi/ingot_libc.c: Ingot threads on the APs while on, idle(ctx) from boot-core waits */
+void ba_ingot_threads_on(int on, void (*idle)(void *), void *ctx);
 
 extern ba_model     *g_model;
 extern ba_tokenizer *g_tok;
@@ -182,6 +186,13 @@ static void feed_progress(void *ctx, uint64_t done, uint64_t total) {
     }
 }
 
+/* Ingot's idle hook: a wait on the boot core (the output thread is behind) keeps the download
+ * moving */
+static void feed_idle(void *ctx) {
+    ingot_feed *f = ctx;
+    if (ba_http_stream_have(&f->st) < f->st.size) ba_http_stream_pump(&f->st, 0);
+}
+
 /*
  * Fetch model.safetensors.ingot and decode it while it arrives into the original
  * model.safetensors (Ingot checks every tensor and the file SHA-256; we check the rebuilt file
@@ -238,9 +249,21 @@ static int ingot_fetch_decode(const char *dir, const ba_manifest_entry *ei, cons
     f.next_report = 128ull << 20;
     f.t0 = rdtsc64();
 
+    /* A second core takes Ingot's output thread: the rebuilt file's SHA-256 beside the decode */
+    int threads = ba_ap_start() > 0 ? 2 : 1;
+    if (threads > 1) {
+        efi_print_ascii("  ingot: 2 cores (the file SHA-256 on the second)\r\n");
+        ba_ingot_threads_on(1, feed_idle, &f);
+    } else {
+        efi_print_ascii("  ingot: 1 core (");
+        efi_print_ascii(ba_ap_why());
+        efi_print_ascii(")\r\n");
+    }
     ba_ingot_result res;
     int drc = f.st.size == ei->size
-            ? ba_ingot_decode(feed_read, &f, feed_progress, &f, sbuf, es->size, &res) : 1;
+            ? ba_ingot_decode(feed_read, &f, feed_progress, &f, threads, sbuf, es->size, &res)
+            : 1;
+    ba_ingot_threads_on(0, 0, 0);
     uint64_t dec_ms = (rdtsc64() - f.t0) / f.per_ms;
     void *ibuf = 0;
     uint64_t isize = 0;

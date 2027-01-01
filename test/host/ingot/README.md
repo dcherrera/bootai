@@ -17,4 +17,5 @@ It checks the rebuilt file's SHA-256 and that every weight equals `ref.btw`'s af
 Speed as BootAI builds it (x86 Linux only): `make bench-ingot` builds `build/bench/bench_decode`,
 the decoder and `model/ingot_decode.c` compiled with BootAI's code flags (`-ffreestanding`,
 SSE4.2, no AVX) and linked with BootAI's `efi/ba_mem.c`. Run
-`bench_decode FILE.ingot SIZE SHA256 [REPS]` (the original file's size and SHA-256).
+`bench_decode FILE.ingot SIZE SHA256 [REPS [THREADS]]` (the original file's size and SHA-256;
+THREADS 2 runs the file SHA-256 on an output thread, as BootAI does on a second core).

@@ -19,7 +19,8 @@
 # OVMF + a NIC with no option ROM, so BootAI's own driver and ns_* stack own it.
 # Env: EFI (default all_bootai.efi), TIMEOUT (default 240), OUT (default build/qemu),
 #      NIC (default e1000e; rtl8139 runs BootAI's rtl8111 driver), HPORT (hostfwd to :8080,
-#      default 18473), SPORT (static server, default 18474), MEM (guest MB, default 2048).
+#      default 18473), SPORT (static server, default 18474), MEM (guest MB, default 2048),
+#      SMP (guest cores, default 2: ingot decodes with its file SHA-256 on the second core).
 # Starts one QEMU and one server and kills only those two pids.
 set -u
 mode=${1:-ok}
@@ -84,7 +85,7 @@ rm -f "$log"
 
 build/test/statichttpd "$store" "$SPORT" 2>"$slog" &
 spid=$!
-"$qemu" -nodefaults -machine q35 -cpu Nehalem -m "${MEM:-2048}" -display none -monitor none \
+"$qemu" -nodefaults -machine q35 -cpu Nehalem -smp "${SMP:-2}" -m "${MEM:-2048}" -display none -monitor none \
     -drive if=pflash,format=raw,readonly=on,file="$code" \
     -drive if=pflash,format=raw,file="$OUT/vars-netload.fd" \
     -drive format=raw,file=fat:rw:"$esp" \
@@ -120,6 +121,8 @@ missing)
     grep -q "netload: manifest: HTTP status not 200" "$log" && ! grep -q "netload: loaded" "$log" &&
         grep -q "HTTP server listening" "$log" && ok=1 ;;
 ingot)
+    cores=$(( ${SMP:-2} > 1 ? 2 : 1 ))
+    grep -q "ingot: $cores core" "$log" &&
     grep -q "rebuilt model.safetensors = original" "$log" && grep -q "netload: loaded .* from .ingot" "$log" &&
         [[ $reply == *'"content"'* && $models == *'"id":"bootai-m"'* ]] && ok=1 ;;
 ingot-corrupt)

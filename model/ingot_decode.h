@@ -3,7 +3,7 @@
  * vendored Ingot stream decoder (third_party/ingot). The .ingot comes from a read callback
  * (a download in progress works: it is read once, in order); every tensor hash and the
  * rebuilt file's SHA-256 are checked by Ingot. Pure C (no UEFI calls): the host tests build
- * it as is. One thread (BootAI runs on one core).
+ * it as is. threads = 2 gives Ingot an output thread (the file SHA-256 beside the decode).
  */
 
 #ifndef BOOTAI_INGOT_DECODE_H
@@ -15,7 +15,8 @@
 /* Fill up to n bytes of buf, set *got (0 = end of input). Returns 0 or a negative error. */
 typedef int (*ba_ingot_read_fn)(void *ctx, void *buf, size_t n, size_t *got);
 
-/* Called as output is produced (about every block): done of total bytes. May be NULL. */
+/* Called as output is written (about every block batch), on the decoding core: done of total
+ * bytes. May be NULL. */
 typedef void (*ba_ingot_progress_fn)(void *ctx, uint64_t done, uint64_t total);
 
 typedef struct {
@@ -29,7 +30,8 @@ typedef struct {
  * for the original file). Returns 0, or a negative Ingot error (ba_ingot_strerror).
  */
 int ba_ingot_decode(ba_ingot_read_fn read, void *read_ctx, ba_ingot_progress_fn progress,
-                    void *progress_ctx, uint8_t *out, uint64_t cap, ba_ingot_result *res);
+                    void *progress_ctx, int threads, uint8_t *out, uint64_t cap,
+                    ba_ingot_result *res);
 
 const char *ba_ingot_strerror(int rc);
 
