@@ -300,6 +300,50 @@ void nv_stall_us(uint32_t us) { fake.stalled_us += us; }
 void nv_sha256(const void *data, uint64_t n, uint8_t out[32]) { fake_hash(data, n, out); }
 void *nv_alloc(size_t n) { return malloc(n); }
 
+/* DMA buffers: host memory at fake physical addresses from FAKE_DMA_BASE up */
+#define FAKE_DMA_BASE 0x400000000ull
+static struct { uint64_t pa, len; uint8_t *p; } g_dma[16];
+static int g_ndma;
+static uint64_t g_dma_next = FAKE_DMA_BASE;
+
+void *nv_dma_alloc(size_t n, uint64_t *phys) {
+    if (g_ndma >= 16 || fake.dma_fail) return 0;
+    size_t len = (n + 4095) & ~(size_t)4095;
+    uint8_t *p = aligned_alloc(4096, len);
+    if (!p) return 0;
+    memset(p, 0, len);
+    g_dma[g_ndma].pa = g_dma_next;
+    g_dma[g_ndma].len = len;
+    g_dma[g_ndma++].p = p;
+    *phys = g_dma_next;
+    g_dma_next += len + 0x1000;
+    fake.dma_allocs++;
+    return p;
+}
+
+/* the host byte at a DMA address, 0 = not a DMA buffer */
+uint8_t *fake_dma_ptr(uint64_t pa, uint64_t len) {
+    for (int i = 0; i < g_ndma; i++)
+        if (pa >= g_dma[i].pa && pa + len <= g_dma[i].pa + g_dma[i].len) return g_dma[i].p + (pa - g_dma[i].pa);
+    return 0;
+}
+
+/* would a DMA from die d reach host memory: bus mastering on the die and every bridge above it */
+int fake_can_dma(int d) {
+    const fake_fn *f = &fake.fns[fake.die[d].fn];
+    if (!(f->cfg[1] & 4u)) return 0;
+    for (int b = f->bus; b > 0;) {
+        const fake_fn *up = 0;
+        for (int i = 0; i < FAKE_FNS; i++)
+            if (fake.fns[i].used && (fake.fns[i].cfg[3] >> 16 & 0x7f) == 1 && (fake.fns[i].cfg[6] >> 8 & 0xff) == (uint32_t)b)
+                up = &fake.fns[i];
+        if (!up) break;
+        if (!(up->cfg[1] & 4u)) return 0;
+        b = up->bus;
+    }
+    return 1;
+}
+
 void nv_puts(const char *s) {
     size_t l = strlen(s);
     if (fake.out_len + l + 1 > sizeof(fake.out)) return;

@@ -31,6 +31,8 @@ Bring-up on a die (in this order; each prints what it read back):
                            and walked, TLB invalidate
     gpu fifo N test        PFIFO: PBDMAs, BAR1's VM (USERD), a GPFIFO channel on CE0's runlist; the
                            PBDMA runs our push buffer (semaphore releases into VRAM, read back)
+    gpu ce N test [MB]     the copy engine: host RAM -> VRAM -> VRAM -> host RAM, compared, MB/s
+    gpu ce N vram [MB]     every dword of VRAM outside the arena, pattern + inverse, through CE
 
     gpu devinit N parse    walk the scripts without running them; `make nvk80-nvinit` builds
                            build/nvk80/nvinit, which runs them over a VBIOS file against a register file
@@ -45,4 +47,5 @@ preempt/interrupt registers and our channels' CCSRs), except devinit's: those go
 identity in the config mirror or to the PROM.
 
 Everything the GPU reads (page tables, instance blocks, GPFIFOs, push buffers) is in VRAM, in the
-driver's arena (`nv_mem.c`, 16-32 MB), written through PRAMIN: no host memory, bus mastering off.
+driver's arena (`nv_mem.c`, 16-32 MB), written through PRAMIN. Only the copy engine touches host
+RAM (`nv_dma_alloc` buffers); `gpu ce` turns bus mastering on for the die and the bridges above it.

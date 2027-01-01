@@ -63,7 +63,7 @@ int nv_fifo_reg(uint32_t off) {
     for (uint32_t i = 0; i < NV_MAX_PBDMA; i++)
         if (off == PBDMA(i, 0x108) || off == PBDMA(i, 0x10c) || off == PBDMA(i, 0x13c) ||
             off == PBDMA(i, 0x148) || off == PBDMA(i, 0x14c)) return 1;
-    return nv_mmu_reg(off);
+    return nv_mmu_reg(off) || nv_ce_reg(off);
 }
 
 /* PTOP's device table (nouveau gk104_top_parse): which engine runs on which runlist */
@@ -233,15 +233,18 @@ int nv_chan_new(const nv_gpu *g, int chid, int runl, nv_chan **out) {
     return 0;
 }
 
-/* Append n method words to the push buffer as one GPFIFO entry (not yet kicked). 0 ok, -3 full. */
+/* Append n method words to the push buffer as one GPFIFO entry (not yet kicked). Both are rings:
+ * the push buffer restarts at 0 and the GPFIFO index wraps at its size, so the caller must have
+ * waited for what it pushed before (every user here waits after each kick). 0 ok, -3 too long. */
 int nv_chan_push(const nv_gpu *g, nv_chan *c, const uint32_t *w, uint32_t n) {
-    if (!n || c->pb_put + n * 4u > NV_PB_BYTES || c->gp_put + 1u >= (1u << NV_GP_LOG2)) return -3;
+    if (!n || n * 4u > NV_PB_BYTES) return -3;
+    if (c->pb_put + n * 4u > NV_PB_BYTES) c->pb_put = 0;
     uint64_t va = c->pb_va + c->pb_put;
     for (uint32_t i = 0; i < n; i++) nv_vram_wr32(g, c->pb + c->pb_put + i * 4u, w[i]);
     nv_vram_wr32(g, c->gpfifo + c->gp_put * 8u, (uint32_t)va);                 /* GET [31:2] */
     nv_vram_wr32(g, c->gpfifo + c->gp_put * 8u + 4, (uint32_t)(va >> 32) | (n << 10));
     c->pb_put += n * 4u;
-    c->gp_put++;
+    c->gp_put = (c->gp_put + 1u) & ((1u << NV_GP_LOG2) - 1u);
     return 0;
 }
 

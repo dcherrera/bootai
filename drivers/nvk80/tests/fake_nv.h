@@ -11,7 +11,7 @@
 
 #define FAKE_FNS  16
 #define FAKE_REGS 128
-#define FAKE_VRAM_MB 32
+#define FAKE_VRAM_MB 64
 
 typedef struct {
     int      used;
@@ -58,6 +58,8 @@ typedef struct {
     uint64_t flip_addr;       /* a word that reads back with flip_mask flipped */
     uint32_t flip_mask;
     int      fifo;            /* die 0's MMU + PFIFO answer (fake_fifo.c) */
+    int      dma_fail;        /* nv_dma_alloc returns nothing */
+    int      dma_allocs;
     char     out[256 * 1024];
     size_t   out_len;
 } fake_world;
@@ -73,3 +75,5 @@ void fake_set_reg(int die, uint32_t off, uint32_t val);
 void fake_out_clear(void);
 void fake_hash(const void *data, uint64_t n, uint8_t out[32]);
 int  fake_out_has(const char *s);
+uint8_t *fake_dma_ptr(uint64_t pa, uint64_t len);
+int  fake_can_dma(int die);

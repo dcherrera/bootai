@@ -31,7 +31,8 @@ its own MIT notice; drivers/nvk80/tests/ref/ holds nouveau's generated headers f
 
 NVIDIA open-gpu-doc (https://github.com/NVIDIA/open-gpu-doc) and nvgpu's hw_ram_gk20a.h (MIT,
 Copyright NVIDIA Corporation): the GPFIFO entry and push-buffer method formats and the host semaphore
-methods (cla06f.h), and RAMFC word meanings, used in drivers/nvk80/nv_fifo.c; no code copied.
+methods (cla06f.h), the copy-engine methods (cla0b5.h) and RAMFC word meanings, used in
+drivers/nvk80/nv_fifo.c and nv_ce.c; no code copied.
 
 envytools, https://github.com/envytools/envytools
 Copyright (C) 2010-2011 Marcelina Kościelnicka

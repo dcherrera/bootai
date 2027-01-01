@@ -84,6 +84,14 @@ void *nv_alloc(size_t n) {
     return p;
 }
 
+void *nv_dma_alloc(size_t n, uint64_t *phys) {
+    uint64_t a = 0;
+    if (gBS->AllocatePages(0 /* AllocateAnyPages */, EfiLoaderData, (UINTN)((n + 4095) / 4096), &a) != EFI_SUCCESS)
+        return 0;
+    *phys = a;   /* boot services map memory 1:1 */
+    return (void *)(uintptr_t)a;
+}
+
 void nv_puts(const char *s) {
     efi_print_ascii(s);
 }
