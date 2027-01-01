@@ -1,0 +1,7 @@
+BootAI includes third-party code:
+
+Monocypher 4.0.3 (efi/crypto/), https://monocypher.org/
+Copyright (c) 2017-2023, Loup Vaillant
+Copyright (c) 2017-2019, Michael Savage
+Copyright (c) 2017-2023, Fabio Scotoni
+Used under the 2-Clause BSD licence; the full text is in efi/crypto/MONOCYPHER-LICENSE.
