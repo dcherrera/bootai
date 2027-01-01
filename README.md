@@ -60,6 +60,7 @@ RAM has to fit the weights plus KV cache and activations. There is no enforced m
 
 A board with no disk can fetch its model from any static HTTP server over BootAI's own TCP stack (wired e1000e/rtl8111 or a firmware SNP). The server holds `<store>/<name>/{manifest,model.btw,vocab.btv}`; the manifest has one `<size> <sha256> <file>` line per file (`tools/netboot/server/stage-model.sh` writes it). Each file is streamed into one RAM buffer, checked against the manifest, and loaded from there, so the weights take RAM once.
 
+- `.ingot` models: a folder with `model.safetensors.ingot`, `config.json` and `vocab.btv` (plus a manifest line for the original `model.safetensors`, which is not served) is decoded with [Ingot](https://github.com/dcherrera/Ingot)'s stream decoder (`third_party/ingot`) while it downloads. Ingot checks every tensor, BootAI checks the `.ingot` and the rebuilt file against the manifest, and the BF16 weights are loaded as they are (bf16 to f32 is exact). `make test-ingot` runs the host tests; `test/netboot/qemu_netload.sh ingot|ingot-corrupt|ingot-bad` runs it in QEMU.
 - `model_store=http://a.b.c.d:port/models` and `model=<name>` in `wifi.conf` (or the netboot conf) fetch the model at boot, before `serve=`.
 - `netload <name|url>` does the same from the REPL or `POST /api/cmd`; `netget <url>` fetches one file and prints its size and SHA-256.
 - IPv4 addresses only (no DNS); the server must send `Content-Length` (chunked replies are refused).
