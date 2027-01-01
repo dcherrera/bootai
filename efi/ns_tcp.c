@@ -108,8 +108,10 @@ static int tcp_send_segment(ns_tcp_conn *conn, uint8_t flags,
     /* Data offset (header length / 4) + flags */
     seg[12] = (uint8_t)((hdr_len / 4) << 4);
     seg[13] = flags;
-    /* Window size: advertise actual free space (flow control) */
-    uint16_t window = (uint16_t)(NS_TCP_RX_BUF_SIZE - conn->rx_len);
+    /* Window size: advertise actual free space (flow control), capped at the
+     * 16-bit field: an empty 64 KiB buffer must not wrap to a zero window */
+    int space = NS_TCP_RX_BUF_SIZE - conn->rx_len;
+    uint16_t window = (uint16_t)(space > 0xFFFF ? 0xFFFF : space);
     seg[14] = (uint8_t)(window >> 8);
     seg[15] = (uint8_t)(window);
     /* Checksum: filled below */
