@@ -11,6 +11,8 @@
 #                                     # server first byte (pcap: request in -> first reply byte out) p99 <= FIRST_MS
 #                                     # (LOAD="-c 8 -P 8 -n 10000 -p /health", FIRST_MS=5)
 #   test/qemu/rtl8139_boot.sh e1000e  # regression: an e1000e NIC still gets its lease; rtl8111 stays out
+#   test/qemu/rtl8139_boot.sh relocs  # efi/reloc.c applied the relocations at entry; "memmap" prints its
+#                                     # type names (a table of string pointers: blank when unrelocated)
 #
 # Env: EFI (default all_bootai.efi), TIMEOUT seconds (default 120), OUT dir (default build/qemu),
 #      HPORT host port for hostfwd (default 18471), API=open when the build has DEBUG_REMOTE=1,
@@ -59,10 +61,13 @@ case $mode in
     load)  cmds=("serve 8080"); gates=("Commands:")
            want=("using ${NIC:-rtl8111} custom stack" "DHCP: ACK .*IP 10\.0\.2\.15" "HTTP server listening")
            [[ ${NIC:-rtl8111} == e1000e ]] && nic=e1000e ;;
+    relocs) cmds=("memmap"); gates=("Commands:")
+           want=("relocations: [0-9]+ applied" "  LoaderCode " "  Free       ")
+           deny=("relocations not applied") ;;
     e1000e) nic=e1000e
            want=("using e1000e custom stack" "DHCP: ACK .*IP 10\.0\.2\.15")
            deny=("rtl8111: \[" "using rtl8111") ;;
-    *) echo "usage: $0 probe|owned|arp|reset|http|latelink|load|e1000e"; exit 2 ;;
+    *) echo "usage: $0 probe|owned|arp|reset|http|latelink|load|e1000e|relocs"; exit 2 ;;
 esac
 
 rm -rf "$OUT/esp"

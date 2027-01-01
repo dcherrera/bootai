@@ -7,8 +7,7 @@
 #include "rtl8111.h"
 #include "rtl8111_regs.h"
 
-/* One row per supported chip. Inline name, no pointers: the PE image has no
- * base relocations, so pointers in static data are wrong at runtime. */
+/* One row per supported chip. Inline name, no pointers: the table needs no relocation. */
 typedef struct {
     uint32_t hwrev;          /* TxConfig & RTL_TXCFG_HWREV_MASK */
     char     name[20];

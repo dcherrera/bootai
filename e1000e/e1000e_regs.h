@@ -123,9 +123,7 @@ typedef struct __attribute__((packed)) {
 #define E1000E_VENDOR_INTEL  0x8086
 
 /*
- * NOTE: Use char[] not char* for name. UEFI PE images have no base
- * relocations (reloc.c is a dummy), so pointer-valued static data
- * is broken at runtime. Inline char arrays avoid this.
+ * char[] not char* for name: an inline array needs no relocation.
  * Sentinel: check id->device != 0 (not id->name).
  */
 struct e1000e_ident {

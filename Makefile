@@ -82,12 +82,14 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got nvk80-fuc test-nvk80-fuc test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-gpu
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-check-relocs nvk80-fuc test-nvk80-fuc test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-gpu
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
 MODEL_BTV ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btv
 
+# phase1/phase3: efi/main.c calls the model, tokenizer and ingot now, so these link with undefined
+# symbols (PLT slots nothing fills) and check_relocs refuses them; use phase4 or efi.
 phase1: PHASE3_OBJ = $(PHASE1_OBJ)
 phase1: bootai.efi
 
@@ -95,30 +97,34 @@ phase3: bootai.efi
 
 phase4: bootai-p4.efi
 
+# Link at 0, convert to PE, then check_relocs: every relocation is one efi/reloc.c applies at entry.
+# A failed check removes the image so the next make links again.
+CHECK_RELOCS = build/tools/check_relocs
+$(CHECK_RELOCS): test/host/relocs/check_relocs.c
+	mkdir -p build/tools
+	cc -std=c11 -Wall -Wextra -Werror -O1 -o $@ $<
+
+define link_efi
+$(LD) -T efi/uefi.lds -nostdlib -shared -Bsymbolic -o bootai.so $(filter %.o,$^)
+$(OBJCOPY) -j .text -j .data -j .bss -j .dynamic -j .dynsym -j .rel \
+           -j .rela -j .reloc \
+           -O pei-x86-64 --subsystem efi-app \
+           bootai.so $@
+$(CHECK_RELOCS) bootai.so $@ $(filter %.o,$^) || { rm -f $@; exit 1; }
+endef
+
 # Phase 3 build (EFI + libc)
-bootai.efi: $(PHASE3_OBJ)
-	$(LD) -T efi/uefi.lds -nostdlib -shared -Bsymbolic -o bootai.so $^
-	$(OBJCOPY) -j .text -j .data -j .bss -j .dynamic -j .dynsym -j .rel \
-	           -j .rela -j .reloc \
-	           -O pei-x86-64 --subsystem efi-app \
-	           bootai.so $@
+bootai.efi: $(PHASE3_OBJ) efi/uefi.lds $(CHECK_RELOCS)
+	$(link_efi)
 
 # Phase 4 build (+ filesystem + model + tokenizer)
-bootai-p4.efi: $(PHASE4_OBJ)
-	$(LD) -T efi/uefi.lds -nostdlib -shared -Bsymbolic -o bootai.so $^
-	$(OBJCOPY) -j .text -j .data -j .bss -j .dynamic -j .dynsym -j .rel \
-	           -j .rela -j .reloc \
-	           -O pei-x86-64 --subsystem efi-app \
-	           bootai.so $@
+bootai-p4.efi: $(PHASE4_OBJ) efi/uefi.lds $(CHECK_RELOCS)
+	$(link_efi)
 
 efi: all_bootai.efi
 
-all_bootai.efi: $(ALL_OBJ)
-	$(LD) -T efi/uefi.lds -nostdlib -shared -Bsymbolic -o bootai.so $^
-	$(OBJCOPY) -j .text -j .data -j .bss -j .dynamic -j .dynsym -j .rel \
-	           -j .rela -j .reloc \
-	           -O pei-x86-64 --subsystem efi-app \
-	           bootai.so $@
+all_bootai.efi: $(ALL_OBJ) efi/uefi.lds $(CHECK_RELOCS)
+	$(link_efi)
 
 # Default rule for EFI sources
 %.o: %.c
@@ -134,6 +140,11 @@ efi/uefi_libc.o: efi/uefi_libc.c
 
 # Headers each object read (-MMD -MP): a header edit rebuilds every object that includes it
 -include $(ALL_OBJ:.o=.d)
+
+# check_relocs passes the real image and fails a deliberate bad relocation of each kind
+test-check-relocs: $(ALL_OBJ) $(CHECK_RELOCS) test/host/relocs/bad_relocs.c
+	OBJS="$(ALL_OBJ)" CC="$(CC)" CFLAGS="$(CFLAGS)" LD="$(LD)" OBJCOPY="$(OBJCOPY)" \
+	    test/host/relocs/check_relocs_red.sh
 
 # Create FAT32 disk image with EFI binary + model + vocab
 # Size: model + vocab + 50MB headroom, rounded up to nearest MB
@@ -432,7 +443,8 @@ test-qemu-netload: all_bootai.efi
 	NIC=rtl8139 test/netboot/qemu_netload.sh ok
 
 # rtl8111 in headless QEMU (rtl8139 C+): takes the NIC, skips it when a firmware driver owns it,
-# sends ARP, gets a DHCP lease and serves HTTP + the management API; e1000e boots unchanged
+# sends ARP, gets a DHCP lease and serves HTTP + the management API; e1000e boots unchanged;
+# relocs: the relocations were applied at entry (memmap prints its type-name table)
 test-qemu-rtl8139: all_bootai.efi
 	test/qemu/rtl8139_boot.sh probe
 	test/qemu/rtl8139_boot.sh owned
@@ -440,6 +452,7 @@ test-qemu-rtl8139: all_bootai.efi
 	test/qemu/rtl8139_boot.sh reset
 	test/qemu/rtl8139_boot.sh http
 	test/qemu/rtl8139_boot.sh e1000e
+	test/qemu/rtl8139_boot.sh relocs
 
 # SSH crypto known-answer tests (ssh plan 1.4): SHA-256, X25519, Ed25519, chacha20-poly1305@openssh.com
 SSH_CRYPTO_SRC = ssh/ba_chachapoly_ssh.c efi/ba_sha256.c efi/crypto/monocypher.c efi/crypto/monocypher-ed25519.c efi/crypto/ba_mlkem.c
