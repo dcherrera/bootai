@@ -1,0 +1,57 @@
+diff --git a/Legacy/BootPlatform/DxeIpl/HobGeneration.c b/Legacy/BootPlatform/DxeIpl/HobGeneration.c
+index 363ed15..46ad448 100644
+--- a/Legacy/BootPlatform/DxeIpl/HobGeneration.c
++++ b/Legacy/BootPlatform/DxeIpl/HobGeneration.c
+@@ -618,6 +618,7 @@ Return:
+ {
+   UINTN   Index;
+   UINT64  EbdaAddress;
++  UINT64  Fbms;
+ 
+   //
+   // Prepare Low Memory
+@@ -634,6 +635,15 @@ Return:
+     EbdaAddress = 0x9A000;
+   }
+ 
++  //
++  // Keep base memory below the EBDA that the BIOS size at 40:13 excludes
++  // (ROM, PXE stack or memdisk code); see EfiLdr Support.c.
++  //
++  Fbms = LShiftU64 (*(UINT16 *)(UINTN)(0x413), 10);
++  if ((Fbms >= 0x90000) && (Fbms < EbdaAddress)) {
++    EbdaAddress = Fbms & ~((UINT64)EFI_PAGE_MASK);
++  }
++
+   gHob->MemoryFreeUnder1MB.ResourceLength = EbdaAddress - EFI_MEMORY_BELOW_1MB_START;
+   gHob->MemoryFreeUnder1MB.PhysicalStart  = EFI_MEMORY_BELOW_1MB_START;
+ 
+diff --git a/Legacy/BootPlatform/EfiLdr/Support.c b/Legacy/BootPlatform/EfiLdr/Support.c
+index a46f043..75a27cf 100644
+--- a/Legacy/BootPlatform/EfiLdr/Support.c
++++ b/Legacy/BootPlatform/EfiLdr/Support.c
+@@ -170,6 +170,7 @@ GenMemoryMap (
+   UINT64           EBDAaddr;
+   UINT64           EBDAmax;
+   UINT64           EBDAsize;
++  UINT64           Fbms;
+ 
+   //
+   // ** CHANGE START **
+@@ -181,6 +182,16 @@ GenMemoryMap (
+     EBDAaddr = 0x9A000;
+   }
+ 
++  //
++  // Base memory a ROM, PXE stack or memdisk took by lowering the BIOS base
++  // memory size (40:13) lies below the EBDA and may hold live interrupt
++  // handlers: keep it reserved too.
++  //
++  Fbms = LShiftU64 ((UINT64)(*(volatile UINT16 *)(UINTN)(0x413)), 10);
++  if ((Fbms >= 0x90000) && (Fbms < EBDAaddr)) {
++    EBDAaddr = Fbms & ~((UINT64)EFI_PAGE_MASK);
++  }
++
+   EBDAmax  = 0x100000;
+   EBDAsize = 2;
+   //

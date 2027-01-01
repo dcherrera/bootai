@@ -1,0 +1,58 @@
+diff --git a/Legacy/BootPlatform/BlockIoDxe/BiosBlkIo.h b/Legacy/BootPlatform/BlockIoDxe/BiosBlkIo.h
+index c971e59..3c4711a 100644
+--- a/Legacy/BootPlatform/BlockIoDxe/BiosBlkIo.h
++++ b/Legacy/BootPlatform/BlockIoDxe/BiosBlkIo.h
+@@ -47,6 +47,13 @@ extern EFI_COMPONENT_NAME2_PROTOCOL  gBiosBlockIoComponentName2;
+ //
+ // Number of pages needed for our buffer under 1MB
+ //
++//
++// BootAI: at most 4 blocks (2 KB) per INT 13h call. On AMI Aptio (BTC-S37) a
++// 64-block read of a memdisk RAM disk, called from DUET's thunk, never returns
++// (memdisk copies through the BIOS's INT 15h AH=87h); 1-4 block reads work.
++//
++#define BOOTAI_MAX_INT13_BLOCKS  4
++
+ #define BLOCK_IO_BUFFER_PAGE_SIZE  (((sizeof (EDD_DEVICE_ADDRESS_PACKET) + sizeof (BIOS_LEGACY_DRIVE) + MAX_EDD11_XFER) / EFI_PAGE_SIZE) + 1\
+         )
+ 
+diff --git a/Legacy/BootPlatform/BlockIoDxe/BiosInt13.c b/Legacy/BootPlatform/BlockIoDxe/BiosInt13.c
+index d6c0c68..ba7c3bf 100644
+--- a/Legacy/BootPlatform/BlockIoDxe/BiosInt13.c
++++ b/Legacy/BootPlatform/BlockIoDxe/BiosInt13.c
+@@ -460,7 +460,7 @@ Edd30BiosReadBlocks (
+   BiosBlockIoDev = BIOS_BLOCK_IO_FROM_THIS (This);
+   AddressPacket  = mEddBufferUnder1Mb;
+ 
+-  MaxTransferBlocks = MAX_EDD11_XFER / BlockSize;
++  MaxTransferBlocks = MIN (MAX_EDD11_XFER / BlockSize, BOOTAI_MAX_INT13_BLOCKS);
+ 
+   TransferBuffer = (UINT64)(UINTN)Buffer;
+   for ( ; BufferSize > 0;) {
+@@ -605,7 +605,7 @@ Edd30BiosWriteBlocks (
+   BiosBlockIoDev = BIOS_BLOCK_IO_FROM_THIS (This);
+   AddressPacket  = mEddBufferUnder1Mb;
+ 
+-  MaxTransferBlocks = MAX_EDD11_XFER / BlockSize;
++  MaxTransferBlocks = MIN (MAX_EDD11_XFER / BlockSize, BOOTAI_MAX_INT13_BLOCKS);
+ 
+   TransferBuffer = (UINT64)(UINTN)Buffer;
+   for ( ; BufferSize > 0;) {
+@@ -839,7 +839,7 @@ Edd11BiosReadBlocks (
+   BiosBlockIoDev = BIOS_BLOCK_IO_FROM_THIS (This);
+   AddressPacket  = mEddBufferUnder1Mb;
+ 
+-  MaxTransferBlocks = MAX_EDD11_XFER / BlockSize;
++  MaxTransferBlocks = MIN (MAX_EDD11_XFER / BlockSize, BOOTAI_MAX_INT13_BLOCKS);
+ 
+   TransferBuffer = (UINT64)(UINTN)mEdd11Buffer;
+   for ( ; BufferSize > 0;) {
+@@ -991,7 +991,7 @@ Edd11BiosWriteBlocks (
+   BiosBlockIoDev = BIOS_BLOCK_IO_FROM_THIS (This);
+   AddressPacket  = mEddBufferUnder1Mb;
+ 
+-  MaxTransferBlocks = MAX_EDD11_XFER / BlockSize;
++  MaxTransferBlocks = MIN (MAX_EDD11_XFER / BlockSize, BOOTAI_MAX_INT13_BLOCKS);
+ 
+   TransferBuffer = (UINT64)(UINTN)mEdd11Buffer;
+   for ( ; BufferSize > 0;) {

@@ -1,0 +1,20 @@
+# BootAI legacy PXE boot: an add-on for a dnsmasq that already serves DHCP on
+# the boot link (added with --conf-file). Rendered by install.sh.
+#
+# Who gets BootAI: a node pinned by MAC (@NODE_MAC@, if set), else any client
+# that legacy-PXE-boots on this link (vendor class PXEClient, arch 0 = BIOS).
+# Machines that boot from disk never send that, so they are unaffected.
+@NODE_LINE@
+
+dhcp-vendorclass=set:pxe,PXEClient
+dhcp-match=set:bios,option:client-arch,0
+tag-if=set:bootai,tag:pxe,tag:bios
+
+# No default route for BootAI nodes: they only talk to this link.
+dhcp-option=tag:bootai,option:router
+
+# Stage 1: the firmware's PXE ROM TFTPs undionly.kpxe (iPXE); its embedded
+# script chains tftp://<next-server>/bootai.ipxe, which loads the rest over HTTP.
+enable-tftp
+tftp-root=@ROOT@/tftp
+dhcp-boot=tag:bootai,undionly.kpxe,,@SERVER_IP@

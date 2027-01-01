@@ -1,0 +1,25 @@
+#!ipxe
+# BootAI network boot, stage 2 (chained by undionly.kpxe's embedded script).
+#
+# Legacy BIOS can't run bootai.efi, so iPXE loads memdisk + a small DUET disk
+# image (tools/netboot/mkimage.sh): memdisk keeps the image in RAM and serves
+# it as BIOS disk 0x80, boot0/boot1f32 load DUET from it, DUET gives UEFI boot
+# services and starts BootAI from the same image.
+#
+# Per-node image first (nodes/<mac>/), else the shared good image.
+# The base URL below is filled in by server/stage.sh with the server's URL prefix
+# (e.g. http://<server>:<port>/), ending in "/".
+set base @BASE@
+echo bootai: ${net0/mac} ${net0/ip} from ${base}
+
+kernel ${base}memdisk harddisk || goto fail
+initrd ${base}nodes/${net0/mac:hexhyp}/bootai-duet.img.gz && goto boot ||
+echo bootai: no per-node image, using the good image
+initrd ${base}good/bootai-duet.img.gz || goto fail
+:boot
+boot || goto fail
+
+:fail
+echo bootai: boot failed, retry in 10 s
+sleep 10
+chain tftp://${next-server}/bootai.ipxe || reboot
