@@ -39,6 +39,10 @@ uint32_t nv_phys_rd32(uint64_t addr) {
     return *(volatile uint32_t *)(uintptr_t)addr;
 }
 
+void nv_phys_wr32(uint64_t addr, uint32_t v) {
+    *(volatile uint32_t *)(uintptr_t)addr = v;
+}
+
 static EFI_PCI_IO_PROTOCOL *find_handle(int bus, int dev, int fn) {
     UINTN count = 0;
     EFI_HANDLE *handles = 0;

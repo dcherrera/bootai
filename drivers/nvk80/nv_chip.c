@@ -44,3 +44,22 @@ void nv_chip_read(const nv_gpu *g, nv_chipinfo *ci) {
     ci->strap_override = (int)(ci->straps >> 31);
     ci->posted = ci->posted_reg != 0xFFFFFFFFu && (ci->posted_reg & 2) != 0;
 }
+
+/* Phase 1 writes: PMC_ENABLE, 0x260 (nouveau's mc unk260, held low while microcode uploads), the
+ * PRI ring start (nv_ring.c) and the graphics engine's falcons (FECS, the GPCCS broadcast window
+ * and each GPC's GPCCS). */
+int nv_wr_allowed(uint32_t off) {
+    if (off == NV_PMC_ENABLE || off == NV_PMC_UNK260) return 1;
+    if (off == NV_RING_COMMAND_DATA || off == NV_RING_COMMAND || off == NV_RING_0x120060 ||
+        off == NV_RING_SYS_DECODE) return 1;
+    if (off >= NV_FECS && off < NV_FECS + 0x1000u) return 1;
+    if (off >= NV_GPCCS_BCAST && off < NV_GPCCS_BCAST + 0x1000u) return 1;
+    return off >= NV_GPCCS(0) && off < NV_GPCCS(NV_MAX_GPC) && (off & 0x7000u) == 0x2000u;
+}
+
+int nv_wr32(const nv_gpu *g, uint32_t off, uint32_t v) {
+    if (off >= BAR0_SPAN || (off & 3) || !nv_wr_allowed(off) || !nv_chip_ok(g, 0))
+        return -1;
+    nv_phys_wr32(g->bar[0].base + off, v);
+    return 0;
+}

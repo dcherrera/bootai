@@ -25,7 +25,7 @@ CFLAGS += -DBA_NET_FAULT_DROP_TX=$(NET_FAULT_DROP_TX)
 endif
 
 # drivers/nvk80: the K80 driver, self-contained; efi/nvk80_efi.c is BootAI's side of it
-NVK80_SRC = $(addprefix drivers/nvk80/, nv_pci.c nv_chip.c nv_clk.c nv_rom.c nv_map.c nv_cmd.c)
+NVK80_SRC = $(addprefix drivers/nvk80/, nv_pci.c nv_chip.c nv_clk.c nv_rom.c nv_map.c nv_cmd.c nv_falcon.c nv_fal_cmd.c nv_ring.c)
 
 # Phase 1: EFI layer only (console + input + memory)
 EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_tcp_api.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c efi/ba_ap.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c \
@@ -302,25 +302,14 @@ test-rtl8111: $(RTL8111_TEST_SRC) rtl8111/rtl8111.h rtl8111/rtl8111_internal.h r
 	cc -std=c11 -Wall -Wextra -Werror -O1 -fshort-wchar -I . -o build/test/test_rtl8111 $(RTL8111_TEST_SRC)
 	./build/test/test_rtl8111
 
-# drivers/nvk80 (K80 Phase 0 probe) against a fake board: bridges, two GK210 dies, PROM
-NVK80_TEST_SRC = drivers/nvk80/tests/test_nv.c drivers/nvk80/tests/fake_nv.c $(NVK80_SRC)
-# No GOT use in the driver objects: BootAI applies no relocations (efi/reloc.c), so a GOT slot
-# holds a link-time address. Hidden visibility (nv_internal.h) keeps every access RIP-relative.
-check-nvk80-got: $(NVK80_SRC:.c=.o)
-	@n=$$(x86_64-elf-objdump -r $^ | grep -c GOTPC || true); \
-	if [ "$$n" != 0 ]; then echo "FAIL: $$n GOT relocations in drivers/nvk80"; x86_64-elf-objdump -r $^ | grep GOTPC | head; exit 1; fi; \
-	echo "check-nvk80-got: no GOT relocations"
-
-test-nvk80: $(NVK80_TEST_SRC) $(wildcard drivers/nvk80/*.h) drivers/nvk80/tests/fake_nv.h
-	mkdir -p build/test
-	cc -std=c11 -Wall -Wextra -Werror -O1 -o build/test/test_nvk80 $(NVK80_TEST_SRC)
-	./build/test/test_nvk80
-
 # drivers/nvk80 falcon microcode (FECS/GPCCS): our assembler builds it from drivers/nvk80/fuc/.
 # Two steps, not a pipe: a failed preprocess must not hand fucasm an empty file.
 FUCASM = build/nvk80/fucasm
 FUCASM_SRC = drivers/nvk80/tools/fucasm.c drivers/nvk80/tools/fucasm_isa.c
-NVK80_FUC = build/nvk80/fuc/hubgk110.fuc3.h build/nvk80/fuc/gpcgk110.fuc3.h
+NVK80_FUC = build/nvk80/fuc/hubgk110.fuc3.h build/nvk80/fuc/gpcgk110.fuc3.h build/nvk80/fuc/probe.fuc3.h
+# nv_falcon.c includes the generated microcode
+drivers/nvk80/nv_falcon.o: CFLAGS += -Ibuild/nvk80/fuc
+drivers/nvk80/nv_falcon.o: $(NVK80_FUC)
 $(FUCASM): $(FUCASM_SRC) drivers/nvk80/tools/fucasm.h
 	mkdir -p build/nvk80
 	cc -std=c11 -Wall -Wextra -Werror -O1 -o $@ $(FUCASM_SRC)
@@ -330,6 +319,29 @@ build/nvk80/fuc/%.s: drivers/nvk80/fuc/%.fuc3 $(wildcard drivers/nvk80/fuc/*.fuc
 build/nvk80/fuc/%.fuc3.h: build/nvk80/fuc/%.s $(FUCASM)
 	$(FUCASM) -o $@ $<
 nvk80-fuc: $(NVK80_FUC)
+
+# drivers/nvk80 (K80 Phase 0 probe) against a fake board: bridges, two GK210 dies, PROM
+NVK80_TEST_SRC = drivers/nvk80/tests/test_nv.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c $(NVK80_SRC)
+NVK80_FAL_TEST_SRC = drivers/nvk80/tests/test_falcon.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c $(NVK80_SRC)
+# No GOT use and no absolute addresses in the driver objects: BootAI applies no relocations
+# (efi/reloc.c), so a GOT slot or a pointer stored in data holds a link-time address. Hidden
+# visibility (nv_internal.h) keeps every access RIP-relative; gcc can still turn a switch into a
+# table of pointers (R_X86_64_64), which this catches too.
+NVK80_BADREL = GOTPC|R_X86_64_(64|32|32S)
+check-nvk80-got: $(NVK80_SRC:.c=.o)
+	@n=$$(x86_64-elf-objdump -r $^ | grep -c -E '$(NVK80_BADREL)' || true); \
+	if [ "$$n" != 0 ]; then echo "FAIL: $$n GOT or absolute relocations in drivers/nvk80"; \
+	  x86_64-elf-objdump -r $^ | grep -E '$(NVK80_BADREL)' | head; exit 1; fi; \
+	echo "check-nvk80-got: no GOT or absolute relocations"
+
+test-nvk80: $(NVK80_TEST_SRC) $(wildcard drivers/nvk80/*.h) drivers/nvk80/tests/fake_nv.h $(NVK80_FUC) \
+            drivers/nvk80/tests/test_falcon.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_falcon.h
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -Ibuild/nvk80/fuc -o build/test/test_nvk80 $(NVK80_TEST_SRC)
+	./build/test/test_nvk80
+	cc -std=c11 -Wall -Wextra -Werror -O1 -Ibuild/nvk80/fuc -o build/test/test_nvk80_falcon $(NVK80_FAL_TEST_SRC)
+	./build/test/test_nvk80_falcon
+
 
 # Byte-compare with nouveau's generated arrays (their first line is an SPDX tag). Then flip one
 # opcode (xor -> or: same length, one hex digit of one word) and require exactly that to differ.

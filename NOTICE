@@ -16,6 +16,8 @@ Copyright 2012-2014 Red Hat Inc. (authors include Ben Skeggs)
 drivers/nvk80/nv_clk.c is a port of subdev/clk/gk104.c; drivers/nvk80/nv_rom.c and nv_chip.c follow
 subdev/bios/{image,pcir,npde,shadowrom}.c, engine/device/base.c and subdev/devinit/gf100.c. Used under
 the MIT licence; the full text is in drivers/nvk80/nv_clk.c.
+drivers/nvk80/nv_falcon.c follows engine/gr/gf100.c (gf100_gr_init_ctxctl_int, gf100_gr_init_fw) for the
+falcon upload and start sequence.
 drivers/nvk80/fuc/ holds nouveau's engine/gr/fuc sources (FECS/GPCCS microcode) unchanged, each with
 its own MIT notice; drivers/nvk80/tests/ref/ holds nouveau's generated headers for the byte-compare.
 

@@ -732,8 +732,52 @@ int nv_cmd(const char *s) {
         cmd_decode(die);
         return 0;
     }
+    if (is(&a, 0, "wr") && die >= 0) {
+        uint64_t off, val;
+        if (num(&a, 2, &off) != 0 || num(&a, 3, &val) != 0 || (off & 3) || off >= 0x01000000u ||
+            val > 0xFFFFFFFFu) {
+            nv_puts("  gpu: wr N OFF VAL (OFF dword-aligned, < 16 MB)\r\n");
+            return 0;
+        }
+        nv_cmd_wr(die, (uint32_t)off, (uint32_t)val);
+        return 0;
+    }
+    if (is(&a, 0, "gr") && die >= 0 && (a.n == 2 || is(&a, 2, "on") || is(&a, 2, "off") || is(&a, 2, "reset"))) {
+        nv_cmd_gr(die, a.n > 2 ? a.w[2] : "");
+        return 0;
+    }
+    if (is(&a, 0, "ring") && die >= 0 && (a.n == 2 || is(&a, 2, "start"))) {
+        nv_cmd_ring(die, a.n > 2);
+        return 0;
+    }
+    if (is(&a, 0, "falcon") && die >= 0 && (a.n == 2 || is(&a, 2, "probe") || is(&a, 2, "ctxctl"))) {
+        nv_cmd_falcon(die, a.n > 2 ? a.w[2] : "");
+        return 0;
+    }
+    if (is(&a, 0, "falcon") && die >= 0 && is(&a, 2, "dump")) {
+        uint64_t gpc = 0, off, cnt;
+        int fecs = is(&a, 3, "fecs");
+        int ok = fecs || (a.n > 3 && a.len[3] > 3 && a.w[3][0] == 'g' && a.w[3][1] == 'p' &&
+                          a.w[3][2] == 'c');
+        if (ok && !fecs) {
+            args_t t = a;
+            t.w[3] += 3;
+            t.len[3] -= 3;
+            ok = num(&t, 3, &gpc) == 0 && gpc < NV_MAX_GPC;
+        }
+        if (!ok || !(is(&a, 4, "imem") || is(&a, 4, "dmem")) || num(&a, 5, &off) != 0 ||
+            num(&a, 6, &cnt) != 0) {
+            nv_puts("  gpu: falcon N dump fecs|gpcI imem|dmem OFF COUNT\r\n");
+            return 0;
+        }
+        nv_cmd_fal_dump(die, fecs ? NV_FECS : NV_GPCCS(gpc), is(&a, 4, "imem"), (uint32_t)off,
+                        (uint32_t)cnt);
+        return 0;
+    }
     nv_puts("  usage: gpu | gpu pci | gpu host | gpu probe|barsize|clocks [N]\r\n"
             "         gpu watch N MS | gpu map N ADDR | gpu vbios [N] [handle|prom] | gpu vbios N hex OFF LEN\r\n"
-            "         gpu cfg N | gpu rd N OFF [COUNT] | gpu decode N on\r\n");
+            "         gpu cfg N | gpu rd N OFF [COUNT] | gpu decode N on\r\n"
+            "         gpu wr N OFF VAL | gpu gr N [on|off|reset] | gpu ring N [start] | gpu falcon N [probe|ctxctl]\r\n"
+            "         gpu falcon N dump fecs|gpcI imem|dmem OFF COUNT\r\n");
     return -1;
 }

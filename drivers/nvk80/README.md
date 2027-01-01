@@ -18,3 +18,14 @@ falcon assembler (C, no envytools). No NVIDIA firmware is used.
 
     make nvk80-fuc         assemble fuc/ into build/nvk80/fuc/*.fuc3.h
     make test-nvk80-fuc    byte-identical to nouveau's generated headers
+
+Bring-up on a die (in this order; each prints what it read back):
+
+    gpu map N ADDR         BAR0 (the firmware leaves it unassigned)
+    gpu gr N on            PGRAPH out of reset (PMC_ENABLE bit 12)
+    gpu ring N start       PRI ring start, the VBIOS devinit sequence: GPC registers answer after it
+    gpu falcon N probe     our probe program on FECS and every GPCCS: each must answer its mailbox
+    gpu falcon N ctxctl    the gk110 context-switch microcode: upload, read back, start FECS
+    gpu falcon N           status; gpu falcon N dump fecs|gpcI imem|dmem OFF COUNT reads memory back
+
+Writes go only where `nv_wr_allowed` says (PMC_ENABLE, 0x260, the PRI ring start, FECS/GPCCS).
