@@ -79,7 +79,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-gpu
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got nvk80-fuc test-nvk80-fuc test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-gpu
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -315,6 +315,33 @@ test-nvk80: $(NVK80_TEST_SRC) $(wildcard drivers/nvk80/*.h) drivers/nvk80/tests/
 	mkdir -p build/test
 	cc -std=c11 -Wall -Wextra -Werror -O1 -o build/test/test_nvk80 $(NVK80_TEST_SRC)
 	./build/test/test_nvk80
+
+# drivers/nvk80 falcon microcode (FECS/GPCCS): our assembler builds it from drivers/nvk80/fuc/.
+# Two steps, not a pipe: a failed preprocess must not hand fucasm an empty file.
+FUCASM = build/nvk80/fucasm
+FUCASM_SRC = drivers/nvk80/tools/fucasm.c drivers/nvk80/tools/fucasm_isa.c
+NVK80_FUC = build/nvk80/fuc/hubgk110.fuc3.h build/nvk80/fuc/gpcgk110.fuc3.h
+$(FUCASM): $(FUCASM_SRC) drivers/nvk80/tools/fucasm.h
+	mkdir -p build/nvk80
+	cc -std=c11 -Wall -Wextra -Werror -O1 -o $@ $(FUCASM_SRC)
+build/nvk80/fuc/%.s: drivers/nvk80/fuc/%.fuc3 $(wildcard drivers/nvk80/fuc/*.fuc drivers/nvk80/fuc/*.h)
+	mkdir -p build/nvk80/fuc
+	cc -E -P -CC -x c -o $@ $<
+build/nvk80/fuc/%.fuc3.h: build/nvk80/fuc/%.s $(FUCASM)
+	$(FUCASM) -o $@ $<
+nvk80-fuc: $(NVK80_FUC)
+
+# Byte-compare with nouveau's generated arrays (their first line is an SPDX tag). Then flip one
+# opcode (xor -> or: same length, one hex digit of one word) and require exactly that to differ.
+test-nvk80-fuc: $(NVK80_FUC) build/nvk80/fuc/hubgk110.s build/nvk80/fuc/gpcgk110.s
+	@for f in hubgk110 gpcgk110; do \
+	  tail -n +2 drivers/nvk80/tests/ref/$$f.fuc3.h | cmp - build/nvk80/fuc/$$f.fuc3.h || \
+	  { echo "FAIL: $$f differs from nouveau's $$f.fuc3.h"; exit 1; }; done
+	@awk '!d && sub(/xor \$$r8 8/, "or $$r8 8") { d = 1 } 1' build/nvk80/fuc/hubgk110.s > build/nvk80/fuc/flip.s
+	@$(FUCASM) -o build/nvk80/fuc/flip.h build/nvk80/fuc/flip.s
+	@n=$$(tail -n +2 drivers/nvk80/tests/ref/hubgk110.fuc3.h | cmp -l - build/nvk80/fuc/flip.h | wc -l | tr -d ' '); \
+	if [ "$$n" != 1 ]; then echo "FAIL: one flipped opcode changed $$n characters (want 1)"; exit 1; fi
+	@echo "test-nvk80-fuc: hub + gpc (gk110) byte-identical to nouveau's; a flipped opcode is caught"
 
 # weights over HTTP, pure parts: SHA-256, URL, response head, manifest (test/host/netfetch/)
 NETFETCH_TEST_SRC = test/host/netfetch/test_netfetch.c efi/ba_sha256.c efi/http_parse.c efi/manifest.c
