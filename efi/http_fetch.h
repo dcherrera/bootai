@@ -49,6 +49,29 @@ int ba_http_parse_head(const char *buf, int len, int *status,
  */
 int ba_http_fetch(const char *url, void **buf, uint64_t *size);
 
+/*
+ * The same GET as a stream, so the body can be used while it arrives (ba_netload decodes an
+ * .ingot during its download): open reads the head and allocates the body buffer; pump polls
+ * the network until `want` bytes of the body are in (want 0: take what is waiting and return);
+ * finish waits for the rest, closes and hands the buffer over as ba_http_fetch does (it frees
+ * it itself when the body came up short). One stream at a time.
+ */
+typedef struct {
+    uint8_t  *buf;          /* body buffer, filled from the start */
+    uint64_t  size;         /* Content-Length */
+    uint64_t  pages;
+    int       failed;       /* connection ended or stalled before size */
+    uint64_t  t0, per_ms, ms, next_report;
+} ba_http_stream;
+
+int ba_http_stream_open(const char *url, ba_http_stream *st);
+uint64_t ba_http_stream_have(const ba_http_stream *st);
+int ba_http_stream_pump(ba_http_stream *st, uint64_t want);
+int ba_http_stream_finish(ba_http_stream *st, void **buf, uint64_t *size);
+
 const char *ba_http_strerror(int rc);
+
+/* TSC ticks per ms (measured once against a 10 ms Stall) */
+uint64_t ba_tsc_per_ms(void);
 
 #endif /* BOOTAI_HTTP_FETCH_H */

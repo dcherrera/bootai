@@ -28,10 +28,25 @@ EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c ef
 # Phase 3: UEFI libc shim (malloc/printf via UEFI Boot Services)
 LIBC_SRC  = efi/uefi_libc.c
 
+# Ingot's stream decoder (third_party/ingot, vendored; see third_party/ingot/VENDORED.md):
+# .ingot models decoded at load. Its libc comes from efi/ingot_compat + efi/ingot_libc.c.
+INGOT_DIR = third_party/ingot/ingot
+INGOT_SRC = $(addprefix $(INGOT_DIR)/, \
+            core/ingot_error.c core/ingot_hash.c core/ingot_rans.c core/ingot_input.c \
+            core/ingot_sha256.c core/ingot_parallel.c core/ingot_ggml.c core/ingot_safetensors.c \
+            codec/ingot_block.c codec/ingot_tensor_codec.c codec/ingot_delta.c codec/ingot_plain.c \
+            codec/ingot_match.c codec/ingot_predict.c codec/ingot_qtensor.c codec/ingot_fcoder.c \
+            codec/ingot_blockdelta.c codec/ingot_kquant.c codec/ingot_kquant_fields.c codec/ingot_q8.c \
+            codec/ingot_q8_given.c codec/ingot_q8grid.c codec/ingot_q8grid_search.c \
+            container/ingot_stream.c container/ingot_base.c container/ingot_dirtail.c \
+            container/ingot_header.c container/ingot_layout.c container/ingot_reader.c) \
+            efi/ingot_libc.c model/ingot_decode.c
+INGOT_CFLAGS = -Iefi/ingot_compat -Ithird_party/ingot
+
 # Phase 4: Filesystem + Model + Tokenizer
 FS_SRC    = efi/fs.c
 MODEL_SRC = model/qwen2.c model/loader.c model/sampling.c \
-            model/rope.c model/kv_cache.c
+            model/rope.c model/kv_cache.c model/st_to_btw.c
 TOK_SRC   = tokenizer/bpe.c
 
 # Phase 4 combined
@@ -43,19 +58,19 @@ TOOLS_SRC  = tools/tool_use.c tools/tools_fs.c tools/tools_net.c tools/tools_sys
 RWKV_TOK   = tokenizer/rwkv_tokenizer.c
 
 ALL_SRC = $(EFI_SRC) $(LIBC_SRC) $(PHASE4_SRC) \
-          $(RWKVX_SRC) $(TOOLS_SRC) $(RWKV_TOK)
+          $(RWKVX_SRC) $(TOOLS_SRC) $(RWKV_TOK) $(INGOT_SRC)
 ALL_OBJ = $(ALL_SRC:.c=.o)
 
 PHASE1_OBJ = $(EFI_SRC:.c=.o)
 PHASE3_OBJ = $(EFI_SRC:.c=.o) $(LIBC_SRC:.c=.o)
-PHASE4_OBJ = $(EFI_SRC:.c=.o) $(LIBC_SRC:.c=.o) $(PHASE4_SRC:.c=.o)
+PHASE4_OBJ = $(EFI_SRC:.c=.o) $(LIBC_SRC:.c=.o) $(PHASE4_SRC:.c=.o) $(INGOT_SRC:.c=.o)
 
 # UEFI firmware for QEMU (built from EDK2 with NETWORK_IP4_ENABLE)
 OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-ns-tcp test-netfetch test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-qemu-ssh
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-ns-tcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-qemu-ssh
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -96,6 +111,10 @@ all_bootai.efi: $(ALL_OBJ)
 # Default rule for EFI sources
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+# Ingot sources see the compat libc headers, nothing else does
+$(INGOT_SRC:.c=.o): %.o: %.c
+	$(CC) $(CFLAGS) $(INGOT_CFLAGS) -c -o $@ $<
 
 # uefi_libc.c uses only compiler-provided headers + efi.h — no JACLibc
 efi/uefi_libc.o: efi/uefi_libc.c
@@ -281,6 +300,18 @@ test-netfetch: $(NETFETCH_TEST_SRC) efi/ba_sha256.h efi/http_fetch.h efi/model_f
 	cc -std=c11 -Wall -Wextra -Werror -O1 -I . -o build/test/test_netfetch $(NETFETCH_TEST_SRC)
 	./build/test/test_netfetch
 
+# .ingot load path: vendored Ingot decoder + bf16 .btw layout (test/host/ingot/, host libc)
+INGOT_HOST_SRC = $(filter $(INGOT_DIR)/%,$(INGOT_SRC)) model/ingot_decode.c model/st_to_btw.c efi/ba_sha256.c
+build/test/test_ingot: test/host/ingot/test_ingot.c $(INGOT_HOST_SRC) model/ingot_decode.h model/st_to_btw.h
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O2 -D_DARWIN_C_SOURCE -D_DEFAULT_SOURCE -I . -I third_party/ingot \
+	   -o $@ test/host/ingot/test_ingot.c $(INGOT_HOST_SRC) -lm -lpthread
+test-ingot: build/test/test_ingot test/host/ingot/gen_tiny.c
+	mkdir -p build/test/tiny
+	cc -std=c11 -Wall -Wextra -Werror -O1 -o build/test/gen_tiny test/host/ingot/gen_tiny.c
+	./build/test/gen_tiny build/test/tiny
+	./build/test/test_ingot test/host/ingot/tiny.safetensors.ingot build/test/tiny
+
 # ns_* over a firmware SNP (efi/ns_snp.c) against a fake SNP (test/host/ns_snp/)
 test-ns-snp: efi/ns_snp.c test/host/ns_snp/test_ns_snp.c efi/ns_net.h efi/efi.h
 	mkdir -p build/test
@@ -305,7 +336,7 @@ build/test/httpload: test/net/httpload.c
 test-qemu-load: all_bootai.efi build/test/httpload
 	test/qemu/rtl8139_boot.sh load
 	NIC=e1000e test/qemu/rtl8139_boot.sh load
-	LOAD="-c 6 -P 6 -i 2 -n 3000 -p /health" test/qemu/rtl8139_boot.sh load
+	LOAD="-c 6 -P 8 -i 2 -n 3000 -p /health" test/qemu/rtl8139_boot.sh load
 # weights over HTTP end to end (needs MODEL_DIR with model.btw + vocab.btv, see the script)
 test-qemu-netload: all_bootai.efi
 	test/netboot/qemu_netload.sh ok
