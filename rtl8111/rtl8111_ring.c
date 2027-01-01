@@ -261,3 +261,22 @@ int rtl8111_is_up(void) {
         return 0;
     return rtl8111_link_check();
 }
+
+/* ---- Phase 2: ns_* stack wrappers (same names and conventions as e1000e) ---- */
+
+int rtl8111_snp_is_installed(void) {
+    return rtl8111_is_up();
+}
+
+void rtl8111_snp_get_mac(uint8_t *mac) {
+    rtl8111_get_mac(mac);
+}
+
+int rtl8111_snp_direct_tx(const uint8_t *dst_mac, uint16_t ethertype,
+                          const uint8_t *payload, int len) {
+    return rtl8111_send(dst_mac, ethertype, payload, len);
+}
+
+int rtl8111_snp_direct_rx(uint8_t *buf, int buf_size, int *frame_len) {
+    return rtl8111_rx_poll(buf, buf_size, frame_len) ? 0 : -1;
+}

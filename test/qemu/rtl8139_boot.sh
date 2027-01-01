@@ -4,8 +4,11 @@
 #   test/qemu/rtl8139_boot.sh probe   # no option ROM: BootAI's rtl8111 driver must take the NIC
 #   test/qemu/rtl8139_boot.sh owned   # QEMU's iPXE ROM binds the NIC: the driver must skip it
 #   test/qemu/rtl8139_boot.sh arp     # types "rtl8111 arp" on the console; the frame must be on the wire
+#   test/qemu/rtl8139_boot.sh http    # DHCP over the rtl8111 stack, "serve 8080", HTTP + mgmt API via hostfwd
+#   test/qemu/rtl8139_boot.sh e1000e  # regression: an e1000e NIC still gets its lease; rtl8111 stays out
 #
-# Env: EFI (default all_bootai.efi), TIMEOUT seconds (default 120), OUT dir (default build/qemu).
+# Env: EFI (default all_bootai.efi), TIMEOUT seconds (default 120), OUT dir (default build/qemu),
+#      HPORT host port for hostfwd (default 18471), API=open when the build has DEBUG_REMOTE=1.
 # Passes when every expected marker is in the serial log and no forbidden one is.
 # Starts one QEMU and kills only that pid.
 set -u
@@ -14,6 +17,9 @@ EFI=${EFI:-all_bootai.efi}
 TIMEOUT=${TIMEOUT:-120}
 OUT=${OUT:-build/qemu}
 MAC=52:54:00:12:34:56
+HPORT=${HPORT:-18471}
+API=${API:-locked}
+nic=rtl8139
 
 qemu=$(command -v qemu-system-x86_64) || { echo "FAIL: qemu-system-x86_64 not found"; exit 2; }
 share="$(dirname "$qemu")/../share/qemu"
@@ -33,7 +39,12 @@ case $mode in
            deny=("rtl8111: reset OK") ;;
     arp)   cmd="rtl8111 arp"
            want=("rtl8111: ARP sent \(28 bytes, src=$MAC\)") ;;
-    *) echo "usage: $0 probe|owned|arp"; exit 2 ;;
+    http)  cmd="serve 8080"
+           want=("using rtl8111 custom stack" "DHCP: ACK .*IP 10\.0\.2\.15" "HTTP server listening") ;;
+    e1000e) nic=e1000e
+           want=("using e1000e custom stack" "DHCP: ACK .*IP 10\.0\.2\.15")
+           deny=("rtl8111: \[" "using rtl8111") ;;
+    *) echo "usage: $0 probe|owned|arp|http|e1000e"; exit 2 ;;
 esac
 
 rm -rf "$OUT/esp"
@@ -47,14 +58,14 @@ rm -f "$log" "$pcap" "$fifo"
 mkfifo "$fifo"
 exec 3<>"$fifo"          # console input; held open so QEMU never sees EOF
 
-dev="rtl8139,netdev=n0,mac=$MAC"
+dev="$nic,netdev=n0,mac=$MAC"
 [[ -n $rom ]] && dev="$dev,$rom"
 
 "$qemu" -nodefaults -machine q35 -cpu max -m 1024 -display none -monitor none \
     -drive if=pflash,format=raw,readonly=on,file="$code" \
     -drive if=pflash,format=raw,file="$OUT/vars.fd" \
     -drive format=raw,file=fat:rw:"$OUT/esp" \
-    -netdev user,id=n0 -device "$dev" \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:$HPORT-:8080 -device "$dev" \
     -object filter-dump,id=fd0,netdev=n0,file="$pcap" \
     -serial stdio <&3 >"$log" 2>"$OUT/qemu-$mode.err" &
 pid=$!
@@ -75,10 +86,27 @@ for (( t = 0; t < TIMEOUT; t++ )); do
     fi
     if done_markers; then ok=1; break; fi
     kill -0 "$pid" 2>/dev/null || break
-    [[ -z $cmd ]] && have "Commands:" && break   # boot reached the REPL without the markers
+    [[ -z $cmd ]] && have "Commands:" && ! done_markers && break   # REPL reached without the markers
     sleep 1
 done
 sleep 2   # let a forbidden line after the markers land
+
+if [[ $mode == http && $ok == 1 ]]; then
+    # through the driver: the HTTP server, then the management API
+    h=$(curl -s --max-time 15 "http://127.0.0.1:$HPORT/health")
+    echo "  GET /health -> $h"
+    [[ $h == *'"status"'* || $h == *'"ok"'* ]] || { echo "FAIL ($mode): /health"; ok=0; }
+    code=$(curl -s --max-time 15 -o "$OUT/api-health.json" -w '%{http_code}' "http://127.0.0.1:$HPORT/api/health")
+    echo "  GET /api/health -> $code $(cat "$OUT/api-health.json" 2>/dev/null | cut -c1-120)"
+    if [[ $API == open ]]; then
+        [[ $code == 200 ]] || { echo "FAIL ($mode): /api/health not 200"; ok=0; }
+        m=$(curl -s --max-time 15 -d '{"cmd":"meminfo"}' "http://127.0.0.1:$HPORT/api/cmd")
+        echo "  POST /api/cmd meminfo -> $(echo "$m" | cut -c1-120)"
+        [[ $m == *'"ok":true'* ]] || { echo "FAIL ($mode): /api/cmd"; ok=0; }
+    else
+        [[ $code == 403 ]] || { echo "FAIL ($mode): /api/health should be 403 without a token"; ok=0; }
+    fi
+fi
 if (( pid > 0 )); then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
 exec 3>&-
 rm -f "$fifo"

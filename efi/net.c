@@ -208,7 +208,8 @@ EFI_STATUS efi_net_init(void) {
      * On QEMU: binds built-in virtio-net → MnpDxe → IP stack.
      * On Dell E6510: skip entirely — loaded DXE drivers (MnpDxe etc.)
      * hang inside ConnectController. IWN uses custom network stack. */
-    if (!iwn_snp_is_installed() && !e1000e_snp_is_installed() && !efi_drivers_were_loaded()) {
+    if (!iwn_snp_is_installed() && !e1000e_snp_is_installed() && !rtl8111_snp_is_installed() &&
+        !efi_drivers_were_loaded()) {
         connect_all_controllers();
         connect_all_controllers();
     }
@@ -234,6 +235,17 @@ EFI_STATUS efi_net_init(void) {
             /* No UEFI IP stack — try custom network stack */
             if (e1000e_snp_is_installed()) {
                 efi_print_ascii("  No UEFI IP stack — using e1000e custom stack\r\n");
+                ns_init(NULL);
+                if (ns_dhcp_run() == 0) {
+                    net_available = 1;
+                    return EFI_SUCCESS;
+                }
+                efi_print_ascii("  Custom DHCP failed\r\n");
+                return EFI_DEVICE_ERROR;
+            }
+
+            if (rtl8111_snp_is_installed()) {
+                efi_print_ascii("  No UEFI IP stack — using rtl8111 custom stack\r\n");
                 ns_init(NULL);
                 if (ns_dhcp_run() == 0) {
                     net_available = 1;

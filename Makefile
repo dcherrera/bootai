@@ -271,11 +271,14 @@ test-rtl8111: $(RTL8111_TEST_SRC) rtl8111/rtl8111.h rtl8111/rtl8111_internal.h r
 	cc -std=c11 -Wall -Wextra -Werror -O1 -fshort-wchar -I . -o build/test/test_rtl8111 $(RTL8111_TEST_SRC)
 	./build/test/test_rtl8111
 
-# rtl8111 in headless QEMU (rtl8139 C+): takes the NIC, skips it when a firmware driver owns it, sends ARP
+# rtl8111 in headless QEMU (rtl8139 C+): takes the NIC, skips it when a firmware driver owns it,
+# sends ARP, gets a DHCP lease and serves HTTP + the management API; e1000e boots unchanged
 test-qemu-rtl8139: all_bootai.efi
 	test/qemu/rtl8139_boot.sh probe
 	test/qemu/rtl8139_boot.sh owned
 	test/qemu/rtl8139_boot.sh arp
+	test/qemu/rtl8139_boot.sh http
+	test/qemu/rtl8139_boot.sh e1000e
 
 clean:
 	rm -f $(ALL_OBJ) $(PHASE1_OBJ) $(PHASE3_OBJ) $(PHASE4_OBJ) \

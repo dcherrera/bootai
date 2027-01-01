@@ -1467,6 +1467,8 @@ int ba_exec_cmd(const char *line) {
     /* netstat — network stack diagnostics */
     if (str_eq(line, "netstat")) {
         efi_print_ascii("  Network stack diagnostics:\r\n");
+        if (rtl8111_snp_is_installed())
+            rtl8111_status_cmd();
         /* e1000e TX/RX counters */
         if (e1000e_snp_is_installed()) {
             efi_print_ascii("  e1000e TX: ok=");
