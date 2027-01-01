@@ -194,3 +194,20 @@ int ingot_rans_encode_lanes(const ingot_rans_symbol *syms, size_t n, uint32_t la
     *word_count = emitted;
     return 0;
 }
+
+size_t ingot_rans_dec_size(uint32_t used) {
+    return sizeof(ingot_rans_dec) + (size_t)used * sizeof(uint64_t);
+}
+
+void ingot_rans_dec_fill(const ingot_rans_table *t, ingot_rans_dec *d) {
+    uint32_t n = 0;
+    for (uint32_t s = 0; s < t->alphabet; s++)
+        if (t->freq[s])
+            d->entry[n++] = (uint64_t)(t->start[s] + t->freq[s]) | (uint64_t)t->start[s] << 17 |
+                            (uint64_t)s << 33;
+    for (uint32_t b = 0, i = 0; b < INGOT_RANS_DEC_BUCKETS; b++) {
+        while ((uint32_t)(d->entry[i] & 0x1FFFFu) <= b << INGOT_RANS_DEC_SHIFT)
+            i++;
+        d->bucket[b] = (uint16_t)i;
+    }
+}

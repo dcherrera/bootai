@@ -100,6 +100,64 @@ int ingot_rans_table_read(ingot_rans_table *t, uint32_t alphabet, const uint8_t 
  */
 void ingot_rans_slots_build(const ingot_rans_table *t, uint16_t *slots);
 
+/**
+ * Compact decode lookup of a non-empty table, a cache-friendly stand-in for a 64 K slot map
+ * (2-10 KB instead of 64-128 KB per table: on a CPU with a small L2 the slot maps of a block's
+ * contexts miss the cache on nearly every symbol). entry[] holds the used symbols in start
+ * order, one word each: end = start + freq (bits 0-16), start (bits 17-32), symbol (33-42).
+ * bucket[slot >> INGOT_RANS_DEC_SHIFT] is the first entry whose interval reaches into that
+ * bucket; a slot's symbol is found by stepping forward from it while end <= slot (the last
+ * entry ends at INGOT_RANS_TOTAL, so the walk always stops).
+ */
+enum { INGOT_RANS_DEC_SHIFT = 6, INGOT_RANS_DEC_BUCKETS = INGOT_RANS_TOTAL >> 6 };
+
+typedef struct {
+    uint16_t bucket[INGOT_RANS_DEC_BUCKETS];
+    uint64_t entry[];
+} ingot_rans_dec;
+
+/**
+ * Bytes of the lookup for a table with `used` symbols (1..INGOT_RANS_MAX_ALPHABET).
+ *
+ * Thread-safe: yes   Reentrant: yes   Signal-safe: yes
+ */
+size_t ingot_rans_dec_size(uint32_t used);
+
+/**
+ * Fill d (ingot_rans_dec_size(t->used) bytes) for non-empty table t.
+ *
+ * Thread-safe: yes   Reentrant: yes   Signal-safe: yes
+ */
+void ingot_rans_dec_fill(const ingot_rans_table *t, ingot_rans_dec *d);
+
+/**
+ * The symbol of state x under lookup d, and the state after it (before renormalization).
+ */
+static inline uint32_t ingot_rans_dec_symbol(const ingot_rans_dec *d, uint32_t x,
+                                             uint32_t *next) {
+    uint32_t slot = x & (INGOT_RANS_TOTAL - 1u);
+    const uint64_t *e = d->entry + d->bucket[slot >> INGOT_RANS_DEC_SHIFT];
+    while (((uint32_t)*e & 0x1FFFFu) <= slot)
+        e++;
+    uint64_t w = *e;
+    uint32_t end = (uint32_t)w & 0x1FFFFu, start = (uint32_t)(w >> 17) & 0xFFFFu;
+    *next = (end - start) * (x >> INGOT_RANS_PROB_BITS) + slot - start;
+    return (uint32_t)(w >> 33);
+}
+
+/**
+ * Renormalize a lane to v after a symbol, without a branch: a word is read whenever one is left and
+ * used only when v < INGOT_RANS_LOW. Returns 1 when a word was needed and none was left.
+ */
+static inline int ingot_rans_renorm(uint32_t *x, uint32_t v, const uint16_t *words,
+                                    size_t word_count, size_t *wp) {
+    size_t p = *wp;
+    uint32_t need = v < INGOT_RANS_LOW, w = p < word_count ? words[p] : 0;
+    *x = need ? (v << 16) | w : v;
+    *wp = p + need;
+    return (int)(need & (p >= word_count));
+}
+
 /** One symbol to encode: the table it uses (NULL = position has no symbol) and its value. */
 typedef struct {
     const ingot_rans_table *table;

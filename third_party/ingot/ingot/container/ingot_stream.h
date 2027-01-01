@@ -60,6 +60,10 @@ typedef int (*ingot_read_back_fn)(void *ctx, uint64_t offset, void *buf, size_t 
 /** Positional write: n bytes at offset of the output. @return 0 or a negated ingot_error */
 typedef int (*ingot_write_at_fn)(void *ctx, uint64_t offset, const void *buf, size_t n);
 
+/** Output already written, in place: a pointer to bytes [offset, offset + n) that stays valid and
+ *  unchanged until the decode returns, or NULL (then read_back is used). */
+typedef const void *(*ingot_read_view_fn)(void *ctx, uint64_t offset, size_t n);
+
 typedef struct {
     int threads;
     ingot_base_set *base;        /* required when the file has delta tensors */
@@ -80,6 +84,12 @@ typedef struct {
     uint64_t ahead_bytes;         /* threads > 1: memory for runs decoded side by side (payloads,
                                      outputs, sources read back; see Threads); 0 = threads x
                                      64 MiB */
+    ingot_read_view_fn read_view; /* optional, with write_at (output in memory): sources and
+                                     bytes placed ahead are used in place instead of copied
+                                     back. A source lent this way is not hashed again: the
+                                     caller vouches the bytes are the ones written (checked when
+                                     decoded; the file SHA-256 covers every byte as written) */
+    void *read_view_ctx;
 } ingot_stream_options;
 
 /** What was rebuilt. */

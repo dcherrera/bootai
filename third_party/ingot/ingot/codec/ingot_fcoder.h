@@ -17,9 +17,9 @@
  * uses lane n % 32. Raw bits go LSB-first to the block's raw stream. Errors are sticky in c->err
  * (decoding returns 0 after the first one).
  *
- * Decoding looks a symbol up in a 64 K slot map (bytes for alphabets up to 256) for alphabets
- * above INGOT_FC_SEARCH_MAX, else by binary search over the table's starts. Slot maps cost 64 KB
- * per used context (a K-quant tensor: ~5 MB) and decode 1.6-2x faster than the search.
+ * Decoding looks a symbol up in a compact lookup (ingot_rans_dec, 2-10 KB per used context) for
+ * alphabets above INGOT_FC_SEARCH_MAX, else by binary search over the table's starts. The lookup
+ * replaced 64-128 KB slot maps, whose misses set the decode speed on CPUs with a small L2.
  */
 #ifndef FOUNDRY_INGOT_FCODER_H
 #define FOUNDRY_INGOT_FCODER_H
@@ -129,8 +129,7 @@ typedef struct {
     size_t sym_capacity;
     ingot_bit_writer raw_out;
     /* decode */
-    const uint8_t *const *slots8;     /* per context: byte slot map (alphabet <= 256) */
-    const uint16_t *const *slots16;   /* per context: slot map (larger alphabets) */
+    const ingot_rans_dec *const *dec;  /* per context: decode lookup, or NULL (search) */
     uint32_t x[INGOT_RANS_LANES];
     const uint16_t *words;
     size_t word_count;
@@ -241,10 +240,13 @@ INGOT_FC_INLINE uint32_t ingot_fc_decode_sym(ingot_fcoder *c, uint32_t ctx) {
         c->err = -INGOT_ECORRUPT;
         return 0;
     }
-    uint32_t s = c->slots8[ctx]    ? c->slots8[ctx][slot]
-                 : c->slots16[ctx] ? c->slots16[ctx][slot]
-                                   : ingot_fc_search(t, slot);
-    uint32_t v = t->freq[s] * (*x >> INGOT_RANS_PROB_BITS) + slot - t->start[s];
+    uint32_t s, v;
+    if (c->dec[ctx]) {
+        s = ingot_rans_dec_symbol(c->dec[ctx], *x, &v);
+    } else {
+        s = ingot_fc_search(t, slot);
+        v = t->freq[s] * (*x >> INGOT_RANS_PROB_BITS) + slot - t->start[s];
+    }
     if (v < INGOT_RANS_LOW) {
         if (c->wp >= c->word_count) {
             c->err = -INGOT_ECORRUPT;
@@ -360,15 +362,19 @@ INGOT_FC_INLINE void ingot_fc_syms(ingot_fcoder *c, uint32_t ctx, uint32_t *rest
         return;
     }
     const ingot_rans_table *t = &c->tables[ctx];
-    const uint8_t *s8 = c->slots8[ctx];
-    const uint16_t *s16 = c->slots16[ctx];
+    const ingot_rans_dec *dec = c->dec[ctx];
     const uint16_t *words = c->words;
     size_t wp = c->wp, wc = c->word_count, pos = c->n, mask = c->lane_mask;
     int ok = t->used != 0;
     for (size_t i = 0; ok && i < n; i++, pos++) {
         uint32_t x = c->x[pos & mask], slot = x & (INGOT_RANS_TOTAL - 1u);
-        uint32_t s = s8 ? s8[slot] : s16 ? s16[slot] : ingot_fc_search(t, slot);
-        x = t->freq[s] * (x >> INGOT_RANS_PROB_BITS) + slot - t->start[s];
+        uint32_t s;
+        if (dec) {
+            s = ingot_rans_dec_symbol(dec, x, &x);
+        } else {
+            s = ingot_fc_search(t, slot);
+            x = t->freq[s] * (x >> INGOT_RANS_PROB_BITS) + slot - t->start[s];
+        }
         if (x < INGOT_RANS_LOW) {
             ok = wp < wc;
             x = ok ? (x << 16) | words[wp++] : x;

@@ -149,6 +149,7 @@ struct ingot_match_model {
     const ingot_match_params *p;
     int64_t *fixed[INGOT_MATCH_MAX_SOURCES]; /* [65536]; sources with one shift share a table */
     int owns[INGOT_MATCH_MAX_SOURCES];
+    int mono[INGOT_MATCH_MAX_SOURCES];       /* fixed[0 .. 0x7FFF] >= 0 and non-decreasing */
     int64_t *thresholds;                     /* [U][THRESHOLDS] */
     uint8_t *zbase;                          /* [U] */
     uint32_t zcount;
@@ -160,8 +161,10 @@ static int build_fixed(ingot_match_model *m) {
     for (uint32_t s = 0; s < p->source_count; s++) {
         int32_t shift = p->scale_c - p->source[s].coef_exp;
         for (uint32_t t = 0; t < s && !m->fixed[s]; t++)
-            if (p->scale_c - p->source[t].coef_exp == shift)
+            if (p->scale_c - p->source[t].coef_exp == shift) {
                 m->fixed[s] = m->fixed[t];
+                m->mono[s] = m->mono[t];
+            }
         if (m->fixed[s])
             continue;
         m->fixed[s] = malloc(65536 * sizeof(int64_t));
@@ -170,6 +173,9 @@ static int build_fixed(ingot_match_model *m) {
         m->owns[s] = 1;
         for (uint32_t b = 0; b < 65536; b++)
             m->fixed[s][b] = ingot_predict_fixed((uint16_t)b, shift);
+        m->mono[s] = m->fixed[s][0] >= 0;
+        for (uint32_t b = 1; b < 0x8000; b++)
+            m->mono[s] &= m->fixed[s][b] >= m->fixed[s][b - 1];
     }
     return 0;
 }
@@ -237,6 +243,40 @@ static uint32_t partner_views(const ingot_match_model *m, const uint16_t *const 
     return k;
 }
 
+/* One partner: |p| = |q| * fixed[a] with a = the partner's magnitude bits, and fixed[] is
+ * non-decreasing over a (checked when built: `mono`), so |p| >= t exactly when a >= the first a
+ * that reaches t. The unit's thresholds become 16-bit magnitudes (binary search, once per unit
+ * and range) and each weight costs compares, no multiply or table read. */
+static uint32_t first_reaching(const int64_t *fixed, int64_t q, int64_t t) {
+    uint32_t lo = 0, hi = 0x8000;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (q * fixed[mid] >= t)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    return lo;
+}
+
+static void contexts_one(const ingot_match_model *m, uint64_t u, const partner_view *pv,
+                         uint64_t h0, uint64_t h1, uint8_t *out, uint64_t stride) {
+    const int64_t *t = m->thresholds + u * THRESHOLDS;
+    int64_t q = pv->q < 0 ? -pv->q : pv->q;
+    uint16_t at[THRESHOLDS], nz = (uint16_t)first_reaching(pv->fixed, q, 1);
+    for (int j = 0; j < THRESHOLDS; j++)
+        at[j] = (uint16_t)first_reaching(pv->fixed, q, t[j]);
+    uint32_t zb = m->zbase[u], qneg = pv->q < 0;
+    const uint16_t *x = pv->x;
+    for (uint64_t h = h0; h < h1; h++, out += stride) {
+        uint32_t a = x[h] & 0x7FFFu, b = 0;
+        for (int j = 0; j < THRESHOLDS; j++)
+            b += a >= at[j];
+        uint32_t neg = (a >= nz) & ((uint32_t)(x[h] >> 15) ^ qneg); /* p < 0 */
+        *out = (uint8_t)((neg ? NEG_BIT : 0) | (zb + b));
+    }
+}
+
 static inline uint8_t context_at(const ingot_match_model *m, uint64_t u, const partner_view *pv,
                                  uint32_t k, uint64_t h) {
     int64_t p = 0;
@@ -248,6 +288,23 @@ static inline uint8_t context_at(const ingot_match_model *m, uint64_t u, const p
     for (int j = 0; j < THRESHOLDS; j++)
         b += mag >= t[j];
     return (uint8_t)((p < 0 ? NEG_BIT : 0) | (m->zbase[u] + b));
+}
+
+/* Unit u's contexts at h0..h1 into out[(h - h0) * stride]: no partner is one value for the unit
+ * (p = 0), one partner takes the compares above. */
+static void unit_contexts(const ingot_match_model *m, uint64_t u, const partner_view *pv,
+                          uint32_t k, int mono, uint64_t h0, uint64_t h1, uint8_t *out,
+                          uint64_t stride) {
+    if (k == 0) {
+        uint8_t c = context_at(m, u, pv, 0, 0);
+        for (uint64_t h = h0; h < h1; h++, out += stride)
+            *out = c;
+    } else if (k == 1 && mono) {
+        contexts_one(m, u, pv, h0, h1, out, stride);
+    } else {
+        for (uint64_t h = h0; h < h1; h++, out += stride)
+            *out = context_at(m, u, pv, k, h);
+    }
 }
 
 void ingot_match_contexts(const ingot_match_model *m, const uint16_t *const *sources,
@@ -262,8 +319,8 @@ void ingot_match_contexts(const ingot_match_model *m, const uint16_t *const *sou
             uint64_t h0 = u * len < lo ? lo - u * len : 0;
             uint64_t h1 = hi - u * len < len ? hi - u * len : len;
             uint32_t k = partner_views(m, sources, u, pv);
-            for (uint64_t h = h0; h < h1; h++)
-                ctx[u * len + h - lo] = context_at(m, u, pv, k, h);
+            int mono = k == 1 && m->mono[p->link[(size_t)u * INGOT_MATCH_MAX_K]];
+            unit_contexts(m, u, pv, k, mono, h0, h1, ctx + (u * len + h0 - lo), 1);
         }
         return;
     }
@@ -271,8 +328,9 @@ void ingot_match_contexts(const ingot_match_model *m, const uint16_t *const *sou
     for (uint64_t u = 0; u < units; u++) {
         uint64_t h0 = r0 + (u < lo % units), h_end = r1 + 1 - (u > (hi - 1) % units);
         uint32_t k = partner_views(m, sources, u, pv);
-        for (uint64_t h = h0; h < h_end; h++)
-            ctx[h * units + u - lo] = context_at(m, u, pv, k, h);
+        int mono = k == 1 && m->mono[p->link[(size_t)u * INGOT_MATCH_MAX_K]];
+        if (h0 < h_end)
+            unit_contexts(m, u, pv, k, mono, h0, h_end, ctx + (h0 * units + u - lo), units);
     }
 }
 

@@ -189,7 +189,7 @@ struct ingot_plain_decoder {
     uint32_t group_count;
     uint32_t block_log2;
     ingot_rans_table *tables;
-    uint16_t *slots;
+    ingot_rans_dec **dec; /* per group: decode lookup (NULL: empty) */
 };
 
 static int parse_tables(const uint8_t *prefix, uint64_t avail, ingot_plain_decoder *d,
@@ -229,15 +229,21 @@ int ingot_plain_decoder_open(const uint8_t *prefix, uint64_t avail, uint64_t cou
     }
     if (!rc) {
         d->tables = calloc(d->group_count, sizeof(*d->tables));
-        d->slots = malloc((size_t)d->group_count * INGOT_RANS_TOTAL * sizeof(*d->slots));
-        rc = (d->tables && d->slots) ? 0 : -INGOT_ENOMEM;
+        d->dec = calloc(d->group_count, sizeof(*d->dec));
+        rc = (d->tables && d->dec) ? 0 : -INGOT_ENOMEM;
     }
     uint64_t at = HEADER_BYTES;
     if (!rc)
         rc = parse_tables(prefix, avail, d, &at);
-    for (uint32_t g = 0; !rc && g < d->group_count; g++)
-        if (d->tables[g].used)
-            ingot_rans_slots_build(&d->tables[g], d->slots + (size_t)g * INGOT_RANS_TOTAL);
+    for (uint32_t g = 0; !rc && g < d->group_count; g++) {
+        if (!d->tables[g].used)
+            continue;
+        d->dec[g] = malloc(ingot_rans_dec_size(d->tables[g].used));
+        if (d->dec[g])
+            ingot_rans_dec_fill(&d->tables[g], d->dec[g]);
+        else
+            rc = -INGOT_ENOMEM;
+    }
     if (rc) {
         ingot_plain_decoder_close(d);
         return rc;
@@ -263,28 +269,31 @@ int ingot_plain_decoder_block(const ingot_plain_decoder *d, size_t b, const ingo
     size_t n = (size_t)(hi - lo);
     if (v->raw_bytes != (n * 6 + 7) / 8 || !d->tables[g].used)
         return -INGOT_EFORMAT;
-    const ingot_rans_table *t = &d->tables[g];
-    const uint16_t *slots = d->slots + g * INGOT_RANS_TOTAL;
+    const ingot_rans_dec *dec = d->dec[g];
+    const uint16_t *words = v->words;
+    const uint8_t *raw = v->raw;
+    size_t wp = 0, wc = v->word_count, raw_bytes = v->raw_bytes;
     uint32_t x[INGOT_RANS_LANES];
     memcpy(x, v->states, sizeof(x));
-    ingot_bit_reader raw = {v->raw, v->raw_bytes, 0};
-    size_t wp = 0;
-    for (size_t i = 0; i < n; i++) {
-        int32_t s = ingot_rans_decode(&x[i % INGOT_RANS_LANES], t, slots, v->words,
-                                      v->word_count, &wp);
-        uint32_t r6 = 0;
-        if (s < 0 || ingot_bits_get(&raw, 6, &r6))
-            return -INGOT_ECORRUPT;
-        out[i] = ingot_bf16_join((uint32_t)s, r6);
+    int bad = 0;
+    for (size_t i = 0; i < n; i++) { /* raw bits: 6 a weight, in bounds (checked above) */
+        uint32_t *xl = &x[i % INGOT_RANS_LANES], next = 0;
+        uint32_t s = ingot_rans_dec_symbol(dec, *xl, &next);
+        bad |= ingot_rans_renorm(xl, next, words, wc, &wp);
+        size_t bit = 6 * i, k = bit >> 3;
+        uint32_t two = raw[k] | (k + 1 < raw_bytes ? (uint32_t)raw[k + 1] << 8 : 0u);
+        out[i] = ingot_bf16_join(s, (two >> (bit & 7)) & 0x3Fu);
     }
-    return ingot_block_check_end(x, wp, v);
+    return bad ? -INGOT_ECORRUPT : ingot_block_check_end(x, wp, v);
 }
 
 void ingot_plain_decoder_close(ingot_plain_decoder *d) {
     if (!d)
         return;
+    for (uint32_t g = 0; d->dec && g < d->group_count; g++)
+        free(d->dec[g]);
+    free(d->dec);
     free(d->tables);
-    free(d->slots);
     free(d);
 }
 

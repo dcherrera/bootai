@@ -45,6 +45,7 @@ typedef struct {
     int emitted;         /* in order: written (or caught up) and hashed into the file sha256 */
     int written;         /* placed at its offset ahead of the output (write_at), not yet hashed */
     int reloaded;        /* data read back from the output for the entry being decoded */
+    int view;            /* data is the output itself (read_view): not owned, not counted */
     uint64_t queued_end; /* emitted in place to the output thread: free only once it has
                             passed this output position (0: not queued) */
     int ahead;           /* decoded in a run, counted in ahead_now until the run ends */
@@ -312,6 +313,15 @@ static int emit_held(stream_state *s, size_t i) {
 
 /* Output bytes already placed ahead, reached in order: read back to be observed and hashed. */
 static int catch_up(stream_state *s, uint64_t n) {
+    const uint8_t *view = s->opt->read_view
+                              ? s->opt->read_view(s->opt->read_view_ctx, s->out_pos, (size_t)n)
+                              : NULL;
+    if (view) { /* hashed where it lies (the thread reads it in place) */
+        int rc = s->out ? out_ref(s->out, view, (size_t)n)
+                        : consume(s, view, (size_t)n, s->out_pos + n);
+        s->out_pos += rc ? 0 : n;
+        return rc;
+    }
     while (n) {
         size_t step = (size_t)(n < COPY_CHUNK ? n : COPY_CHUNK);
         int rc = s->opt->read_back(s->opt->read_back_ctx, s->out_pos, s->chunk, step);
@@ -373,6 +383,11 @@ static void unhold(stream_state *s, size_t i) {
     held_entry *h = &s->held[i];
     if (!h->data)
         return;
+    if (h->view) {
+        h->data = NULL;
+        h->view = h->reloaded = 0;
+        return;
+    }
     if (s->out && h->queued_end)
         out_free_late(s->out, h->data, h->queued_end, s->entries[i].source_size);
     else
@@ -393,6 +408,16 @@ static int reload(stream_state *s, size_t i, int ahead) {
     const ingot_entry *e = &s->entries[i];
     if (s->out && !s->opt->write_at) /* emitted through the write callback: wait until written */
         out_wait(s->out, e->source_offset + e->source_size);
+    const void *view = s->opt->read_view && s->opt->write_at
+                           ? s->opt->read_view(s->opt->read_view_ctx, e->source_offset,
+                                               (size_t)e->source_size)
+                           : NULL;
+    if (view) { /* the written bytes in place: checked when decoded, not hashed again */
+        s->held[i].data = (uint8_t *)(uintptr_t)view;
+        s->held[i].view = s->held[i].reloaded = 1;
+        s->reloaded[s->reloaded_count++] = (uint32_t)i;
+        return 0;
+    }
     int rc = hold_as(s, i, ahead);
     if (!rc)
         rc = s->opt->read_back(s->opt->read_back_ctx, e->source_offset, s->held[i].data,
@@ -862,7 +887,7 @@ static int flush_held(stream_state *s) {
             held_entry *h = &s->held[i];
             if ((!h->data && !h->written) || h->emitted || s->entries[i].source_offset != s->out_pos)
                 continue;
-            rc = h->data ? emit_held(s, i) : catch_up(s, s->entries[i].source_size);
+            rc = h->data && !h->view ? emit_held(s, i) : catch_up(s, s->entries[i].source_size);
             h->emitted = 1;
             release_if_done(s, i);
             found = 1;
