@@ -99,13 +99,42 @@ void ns_raw_send(const uint8_t *dst_mac, uint16_t ethertype,
         ns_snp_tx(dst_mac, ethertype, payload, len);
 }
 
+/* ---- Clock + entropy (TSC) ---- */
+
+static inline uint64_t ns_rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static uint64_t g_tsc_per_ms;
+static uint64_t g_tsc_base;
+
+/* Calibrated once against Stall (10 ms) */
+uint64_t ns_now_ms(void) {
+    if (!g_tsc_per_ms) {
+        uint64_t t0 = ns_rdtsc();
+        gBS->Stall(10000);
+        uint64_t dt = ns_rdtsc() - t0;
+        g_tsc_per_ms = dt / 10 ? dt / 10 : 1;
+        g_tsc_base = t0;
+    }
+    return (ns_rdtsc() - g_tsc_base) / g_tsc_per_ms + 1;
+}
+
+uint32_t ns_entropy32(void) {
+    uint64_t t = ns_rdtsc();
+    return (uint32_t)t ^ (uint32_t)(t >> 32);
+}
+
 /* ---- Frame receive + dispatch ---- */
 
 static int g_ns_rx_count = 0;
 
 int ns_poll_rx_count(void) { return g_ns_rx_count; }
 
-void ns_poll(void) {
+/* One pending frame: 1 if there was one */
+static int ns_poll_one(void) {
     uint8_t frame[1518];
     int frame_len = 0;
     int ret;
@@ -119,11 +148,11 @@ void ns_poll(void) {
     else if (g_ns.driver == NS_DRIVER_SNP)
         ret = ns_snp_rx(frame, (int)sizeof(frame), &frame_len);
     else
-        return;
+        return 0;
 
-    if (ret != 0) return;
+    if (ret != 0) return 0;
 
-    if (frame_len < 14) return;
+    if (frame_len < 14) return 1;
 
     g_ns_rx_count++;
 
@@ -148,4 +177,16 @@ void ns_poll(void) {
     default:
         break;
     }
+    return 1;
+}
+
+/* Every pending frame (up to the RX ring's depth), then the TCP timers.
+ * Nested calls (ARP resolve from inside a handler) only take frames. */
+void ns_poll(void) {
+    static int depth;
+    depth++;
+    for (int i = 0; i < 64 && ns_poll_one(); i++)
+        ;
+    if (depth == 1 && g_ns.ip_ready) ns_tcp_tick();
+    depth--;
 }

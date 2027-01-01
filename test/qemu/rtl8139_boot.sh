@@ -7,6 +7,9 @@
 #   test/qemu/rtl8139_boot.sh reset   # "rtl8111 reset", then "rtl8111 arp": frames still flow after a re-init
 #   test/qemu/rtl8139_boot.sh http    # DHCP over the rtl8111 stack, "serve 8080", HTTP + mgmt API via hostfwd
 #   test/qemu/rtl8139_boot.sh latelink # link down at probe, up once the probe gave up: net waits, then DHCP
+#   test/qemu/rtl8139_boot.sh load    # "serve 8080", then build/test/httpload: parallel clients, 0 failures,
+#                                     # server first byte (pcap: request in -> first reply byte out) p99 <= FIRST_MS
+#                                     # (LOAD="-c 8 -P 8 -n 10000 -p /health", FIRST_MS=5)
 #   test/qemu/rtl8139_boot.sh e1000e  # regression: an e1000e NIC still gets its lease; rtl8111 stays out
 #
 # Env: EFI (default all_bootai.efi), TIMEOUT seconds (default 120), OUT dir (default build/qemu),
@@ -53,10 +56,13 @@ case $mode in
            want=("rtl8111: waiting for link.*NO LINK" "rtl8111: waiting for link.*UP 100" "using rtl8111 custom stack"
                  "DHCP: ACK .*IP 10\.0\.2\.15")
            deny=("Custom DHCP failed") ;;
+    load)  cmds=("serve 8080"); gates=("Commands:")
+           want=("using ${NIC:-rtl8111} custom stack" "DHCP: ACK .*IP 10\.0\.2\.15" "HTTP server listening")
+           [[ ${NIC:-rtl8111} == e1000e ]] && nic=e1000e ;;
     e1000e) nic=e1000e
            want=("using e1000e custom stack" "DHCP: ACK .*IP 10\.0\.2\.15")
            deny=("rtl8111: \[" "using rtl8111") ;;
-    *) echo "usage: $0 probe|owned|arp|reset|http|latelink|e1000e"; exit 2 ;;
+    *) echo "usage: $0 probe|owned|arp|reset|http|latelink|load|e1000e"; exit 2 ;;
 esac
 
 rm -rf "$OUT/esp"
@@ -71,13 +77,16 @@ mkfifo "$fifo"
 exec 3<>"$fifo"          # console input; held open so QEMU never sees EOF
 
 dev="$nic,netdev=n0,mac=$MAC"
+# load: one host port per client (HPORT..HPORT+7): slirp's hostfwd listens with a backlog of 1
+fwd=",hostfwd=tcp:127.0.0.1:$HPORT-:8080"
+if [[ $mode == load ]]; then for i in 1 2 3 4 5 6 7; do fwd="$fwd,hostfwd=tcp:127.0.0.1:$((HPORT + i))-:8080"; done; fi
 [[ -n $rom ]] && dev="$dev,$rom"
 
 "$qemu" -nodefaults -machine q35 -cpu max -m 1024 -display none -monitor "$mon" \
     -drive if=pflash,format=raw,readonly=on,file="$code" \
     -drive if=pflash,format=raw,file="$OUT/vars.fd" \
     -drive format=raw,file=fat:rw:"$OUT/esp" \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:$HPORT-:8080 -device "$dev" \
+    -netdev "user,id=n0$fwd" -device "$dev" \
     -object filter-dump,id=fd0,netdev=n0,file="$pcap" \
     -serial stdio <&3 >"$log" 2>"$OUT/qemu-$mode.err" &
 pid=$!
@@ -131,6 +140,21 @@ if [[ $mode == http && $ok == 1 ]]; then
         [[ ${PIPESTATUS[0]} == 0 ]] || ok=0
     fi
 fi
+if [[ $mode == load && $ok == 1 ]]; then
+    # parallel clients through the stack: every request a whole 200, first byte fast
+    load=${LOAD:--c 8 -P 8 -n 10000 -p /health}
+    # shellcheck disable=SC2086
+    build/test/httpload 127.0.0.1 "$HPORT" $load >"$OUT/load.txt" 2>&1
+    rc=$?
+    cat "$OUT/load.txt"
+    (( rc == 0 )) || { echo "FAIL ($mode): httpload exit $rc"; ok=0; }
+    if [[ $API == open ]]; then
+        # the management API still answers after the load (its output comes back through the log buffer)
+        m=$(curl -s --max-time 15 -d '{"cmd":"meminfo"}' "http://127.0.0.1:$HPORT/api/cmd")
+        echo "  after the load, POST /api/cmd meminfo -> $(echo "$m" | cut -c1-100)"
+        [[ $m == *'"ok":true'* && $m != *'"output":""'* ]] || { echo "FAIL ($mode): /api/cmd answers empty after the load"; ok=0; }
+    fi
+fi
 if (( pid > 0 )); then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
 exec 3>&-
 rm -f "$fifo"
@@ -143,6 +167,25 @@ if [[ ($mode == arp || $mode == reset) && $ok == 1 ]]; then
     wire=$(tcpdump -nn -e -r "$pcap" 2>/dev/null | grep -E "$MAC > ff:ff:ff:ff:ff:ff, ethertype ARP .*length 60")
     if [[ -z $wire ]]; then echo "FAIL ($mode): no 60-byte ARP from $MAC in $pcap"; ok=0
     else echo "  wire: $wire"; fi
+fi
+if [[ $mode == load && -s $pcap ]]; then
+    # on the guest's wire (slirp adds ms of its own before the request reaches it):
+    # no RST from BootAI, and the time from a request's first segment to the first reply byte
+    rst=$(tcpdump -nn -r "$pcap" 'src host 10.0.2.15 and tcp[tcpflags] & tcp-rst != 0' 2>/dev/null | wc -l | tr -d ' ')
+    fb=$(tcpdump -nn -tt -r "$pcap" 'tcp port 8080' 2>/dev/null | awk '
+        { split($3, s, "."); split($5, d, "."); sp = s[5]; dp = d[5]; sub(":", "", dp)
+          len = $NF; if ($0 ~ /length [0-9]+/) { match($0, /length [0-9]+/); len = substr($0, RSTART + 7, RLENGTH - 7) + 0 } else len = 0 }
+        dp == 8080 && /Flags \[S\]/ { delete req[sp]; delete got[sp]; next }
+        dp == 8080 && len > 0 && !(sp in req) { req[sp] = $1; next }
+        sp == 8080 && len > 0 && (dp in req) && !(dp in got) { got[dp] = 1; print ($1 - req[dp]) * 1000 }' | sort -n)
+    n=$(echo "$fb" | grep -c .)
+    p50=$(echo "$fb" | awk -v n="$n" 'NR == int(n * 0.5 + 0.5) { print; exit }')
+    p99=$(echo "$fb" | awk -v n="$n" 'NR == int(n * 0.99 + 0.5) { print; exit }')
+    max=$(echo "$fb" | tail -1)
+    echo "  wire: $rst RST from BootAI; server first byte ms over $n requests: p50 $p50 p99 $p99 max $max"
+    (( rst == 0 )) || { echo "FAIL ($mode): BootAI sent $rst RSTs"; ok=0; }
+    awk -v p="${p99:-1e9}" -v m="${FIRST_MS:-5}" 'BEGIN { exit !(p <= m) }' ||
+        { echo "FAIL ($mode): server first byte p99 ${p99:-none} ms > ${FIRST_MS:-5} ms"; ok=0; }
 fi
 if (( ok )); then
     echo "PASS ($mode): $(grep -E 'rtl8111:' "$log" | tr -d '\r' | paste -sd '|' -)"

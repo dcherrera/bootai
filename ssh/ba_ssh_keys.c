@@ -48,3 +48,12 @@ int ba_ssh_parse_authorized_keys(const char *text, size_t n, uint8_t keys[][32],
     }
     return count;
 }
+
+int ba_ssh_source_ok(const uint8_t peer[4], const uint8_t ip[4], const uint8_t mask[4]) {
+    int rfc1918 = peer[0] == 10 || (peer[0] == 172 && (peer[1] & 0xf0) == 16) ||
+                  (peer[0] == 192 && peer[1] == 168);
+    if (!rfc1918) return 0;
+    for (int i = 0; i < 4; i++)
+        if ((peer[i] & mask[i]) != (ip[i] & mask[i])) return 0;
+    return 1;
+}

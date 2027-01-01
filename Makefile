@@ -20,7 +20,10 @@ CFLAGS += -DDEBUG_REMOTE
 endif
 
 # Phase 1: EFI layer only (console + input + memory)
-EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c efi/ba_ap.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c
+EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_tcp_api.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c efi/ba_ap.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c \
+            efi/ssh_server.c efi/ba_entropy.c ssh/ba_ssh_transport.c ssh/ba_ssh_auth.c ssh/ba_ssh_channel.c \
+            ssh/ba_ssh_wire.c ssh/ba_ssh_keys.c ssh/ba_chachapoly_ssh.c ssh/ba_drbg.c \
+            efi/crypto/monocypher.c efi/crypto/monocypher-ed25519.c
 
 # Phase 3: UEFI libc shim (malloc/printf via UEFI Boot Services)
 LIBC_SRC  = efi/uefi_libc.c efi/ba_mem.c
@@ -67,7 +70,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-ns-tcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-qemu-ssh
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -328,6 +331,24 @@ test-ns-snp: efi/ns_snp.c test/host/ns_snp/test_ns_snp.c efi/ns_net.h efi/efi.h
 	   test/host/ns_snp/test_ns_snp.c efi/ns_snp.c
 	./build/test/test_ns_snp
 
+
+# ns_* TCP pool (efi/ns_tcp.c, efi/ns_tcp_api.c) against scripted peers (test/host/ns_tcp/)
+NS_TCP_TEST_SRC = test/host/ns_tcp/test_ns_tcp.c efi/ns_tcp.c efi/ns_tcp_api.c
+test-ns-tcp: $(NS_TCP_TEST_SRC) efi/ns_tcp_internal.h efi/ns_net.h efi/efi.h
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -fshort-wchar -I . -I efi -o build/test/test_ns_tcp $(NS_TCP_TEST_SRC)
+	./build/test/test_ns_tcp
+
+# parallel HTTP load for a board or QEMU's hostfwd (test/net/httpload.c)
+build/test/httpload: test/net/httpload.c
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O2 -o $@ $<
+
+# QEMU: 8 parallel clients, 10k requests, 0 failures, 0 RSTs, server first byte p99 <= 5 ms
+test-qemu-load: all_bootai.efi build/test/httpload
+	test/qemu/rtl8139_boot.sh load
+	NIC=e1000e test/qemu/rtl8139_boot.sh load
+	LOAD="-c 6 -P 8 -i 2 -n 3000 -p /health" test/qemu/rtl8139_boot.sh load
 # weights over HTTP end to end (needs MODEL_DIR with model.btw + vocab.btv, see the script)
 test-qemu-netload: all_bootai.efi
 	test/netboot/qemu_netload.sh ok
@@ -369,9 +390,23 @@ build/test/ssh_host_server: test/host/ssh/ssh_host_server.c $(SSH_CORE_SRC) $(SS
 test-ssh-openssh: build/test/ssh_host_server
 	test/host/ssh/openssh_interop.sh build/test/ssh_host_server
 
-test-ssh: test-ssh-crypto test-ssh-session test-ssh-openssh
+test-ssh-drbg: test/host/ssh/test_ssh_drbg.c ssh/ba_drbg.c ssh/ba_drbg.h $(SSH_CRYPTO_SRC)
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o build/test/test_ssh_drbg test/host/ssh/test_ssh_drbg.c ssh/ba_drbg.c $(SSH_CRYPTO_SRC)
+	./build/test/test_ssh_drbg
+
+test-ssh: test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh-drbg
 
 clean:
 	rm -f $(ALL_OBJ) $(PHASE1_OBJ) $(PHASE3_OBJ) $(PHASE4_OBJ) \
 	      bootai.elf bootai.so bootai.efi bootai-p4.efi bootai-release.img
 	rm -rf esp/
+
+# SSH inside BootAI in headless QEMU (ssh plan 4.3), stock OpenSSH from the host
+test-qemu-ssh: all_bootai.efi
+	test/qemu/ssh_boot.sh repl
+	test/qemu/ssh_boot.sh serve
+	test/qemu/ssh_boot.sh rng
+	test/qemu/ssh_boot.sh jitter
+	test/qemu/ssh_boot.sh off
+	test/qemu/ssh_boot.sh nokeys

@@ -1,24 +1,24 @@
 /*
- * ns_tcp.c — Minimal TCP for custom network stack
+ * ns_tcp.c — Minimal TCP for custom network stack: segments, input, timers
  *
- * Phase 5c: TCP state machine for HTTP/1.0 server.
- * Single connection at a time, no window scaling, no OOO reassembly,
- * no congestion control. LAN only with near-zero packet loss.
- *
- * Server flow: listen → accept (SYN→SYN+ACK→ACK) → recv/send → close
- * Client flow: connect (SYN→SYN+ACK→ACK) → send/recv (or a sink) → close
+ * A fixed pool of connections (ns_tcp_api.c) plus one outbound connection.
+ * The stack runs every handshake and close itself from ns_poll(), so the
+ * application only accepts established connections. Data we send stays in
+ * the connection's tx_buf until ACKed and is resent (go-back-N from snd_una)
+ * when the retransmit timer fires. No window scaling, no OOO reassembly,
+ * no congestion control beyond a fixed in-flight cap: LAN only.
  */
 
-#include "ns_net.h"
+#include "ns_tcp_internal.h"
 
 /* ---- Freestanding helpers ---- */
 
-static void tcp_memset(void *dst, int val, int n) {
+void tcp_memset(void *dst, int val, int n) {
     uint8_t *d = (uint8_t *)dst;
     while (n-- > 0) *d++ = (uint8_t)val;
 }
 
-static void tcp_memcpy(void *dst, const void *src, int n) {
+void tcp_memcpy(void *dst, const void *src, int n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
     while (n-- > 0) *d++ = *s++;
@@ -28,12 +28,14 @@ static int tcp_ip_eq(const uint8_t *a, const uint8_t *b) {
     return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
 }
 
-/* ---- TCP flags ---- */
-#define TCP_FIN  0x01
-#define TCP_SYN  0x02
-#define TCP_RST  0x04
-#define TCP_PSH  0x08
-#define TCP_ACK  0x10
+static uint32_t rd32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static void wr32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);  p[3] = (uint8_t)v;
+}
 
 /* ---- Internet checksum (RFC 1071) ---- */
 
@@ -50,10 +52,8 @@ static uint16_t tcp_checksum(const uint8_t *src_ip, const uint8_t *dst_ip,
     pseudo[11] = (uint8_t)(tcp_len);
 
     uint32_t sum = 0;
-    /* Sum pseudo-header */
     for (int i = 0; i < 12; i += 2)
         sum += ((uint16_t)pseudo[i] << 8) | pseudo[i + 1];
-    /* Sum TCP segment */
     for (int i = 0; i < tcp_len - 1; i += 2)
         sum += ((uint16_t)tcp_seg[i] << 8) | tcp_seg[i + 1];
     if (tcp_len & 1)
@@ -64,28 +64,55 @@ static uint16_t tcp_checksum(const uint8_t *src_ip, const uint8_t *dst_ip,
     return (uint16_t)(~sum);
 }
 
-/* ---- Active connections ---- */
+/* ---- Connections ---- */
 
-/* Single listener + single client (HTTP/1.0 one-at-a-time) */
-static ns_tcp_conn *g_listener;
-static ns_tcp_conn *g_client;
-/* One outbound connection (ns_tcp_connect), apart from the server's */
-static ns_tcp_conn *g_out;
+ns_tcp_conn  g_tcp_pool[NS_TCP_POOL];
+ns_tcp_conn *g_tcp_out;
+tcp_listener g_tcp_listen[NS_TCP_LISTENERS];
 
-/* Initial sequence number */
-static uint32_t tcp_isn = 0x10000;
+/* Seeded from the TSC, so a reboot does not reuse a sequence space the peer
+ * still holds in TIME_WAIT */
+static uint32_t tcp_isn;
 
-/* Seeds the ISN and the first ephemeral port from the TSC, so a reboot does
- * not reuse a 4-tuple the server still holds in TIME_WAIT with an old seq. */
-static uint16_t tcp_next_port;
-
-static void tcp_seed(void) {
-    if (tcp_next_port) return;
-    uint32_t lo, hi;
-    __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
-    tcp_isn = (lo ^ hi) & 0x7FFFFFFF;
-    tcp_next_port = (uint16_t)(49152 + (lo >> 8) % 16000);
+uint32_t tcp_next_isn(void) {
+    if (!tcp_isn) tcp_isn = (ns_entropy32() & 0x7FFFFFFF) | 1;
+    tcp_isn += 64000;
+    return tcp_isn;
 }
+
+/* TIME_WAIT without a slot: enough to re-ACK a resent FIN instead of a RST */
+#define TCP_TW_SLOTS 64
+typedef struct {
+    uint8_t  ip[4];
+    uint16_t lport, rport;
+    uint32_t seq, ack;
+    uint64_t until;
+} tcp_tw;
+static tcp_tw g_tw[TCP_TW_SLOTS];
+static int g_tw_next;
+
+static tcp_tw *tw_find(const uint8_t *ip, uint16_t lport, uint16_t rport) {
+    uint64_t now = ns_now_ms();
+    for (int i = 0; i < TCP_TW_SLOTS; i++) {
+        tcp_tw *t = &g_tw[i];
+        if (t->until > now && t->lport == lport && t->rport == rport && tcp_ip_eq(t->ip, ip))
+            return t;
+    }
+    return (void *)0;
+}
+
+void tcp_tw_add(const ns_tcp_conn *c) {
+    tcp_tw *t = &g_tw[g_tw_next];
+    g_tw_next = (g_tw_next + 1) % TCP_TW_SLOTS;
+    tcp_memcpy(t->ip, c->remote_ip, 4);
+    t->lport = c->local_port;
+    t->rport = c->remote_port;
+    t->seq = c->seq;
+    t->ack = c->ack;
+    t->until = ns_now_ms() + 30000;
+}
+
+/* ---- Build and send a TCP segment ---- */
 
 /* Receive window: free space in the sink if one is set, else in rx_buf;
  * at most 65535 (no window scaling) */
@@ -95,544 +122,367 @@ static uint16_t tcp_window(const ns_tcp_conn *conn) {
     return free_ > 65535 ? 65535 : (uint16_t)free_;
 }
 
-/* ---- Build and send a TCP segment ---- */
-
-static int tcp_send_segment(ns_tcp_conn *conn, uint8_t flags,
-                            const uint8_t *data, int data_len) {
+static int tcp_xmit(const uint8_t *dst_ip, uint16_t sport, uint16_t dport,
+                    uint32_t seq, uint32_t ack, uint8_t flags, uint16_t window,
+                    const uint8_t *data, int data_len) {
     ns_state *ns = ns_get_state();
-
-    /* TCP header: 20 bytes (no options), or 24 with MSS in SYN+ACK */
-    int hdr_len = 20;
-    int has_mss = (flags & TCP_SYN) ? 1 : 0;
-    if (has_mss) hdr_len = 24;
-
-    uint8_t seg[1480];
+    /* TCP header: 20 bytes (no options), or 24 with MSS in a SYN */
+    int hdr_len = (flags & TCP_SYN) ? 24 : 20;
+    uint8_t seg[20 + 4 + TCP_MSS];
     int seg_len = hdr_len + data_len;
-    if (seg_len > (int)sizeof(seg)) return -1;
+    if (data_len < 0 || seg_len > (int)sizeof(seg)) return -1;
 
     tcp_memset(seg, 0, hdr_len);
-
-    /* Source port */
-    seg[0] = (uint8_t)(conn->local_port >> 8);
-    seg[1] = (uint8_t)(conn->local_port);
-    /* Destination port */
-    seg[2] = (uint8_t)(conn->remote_port >> 8);
-    seg[3] = (uint8_t)(conn->remote_port);
-    /* Sequence number */
-    seg[4] = (uint8_t)(conn->seq >> 24);
-    seg[5] = (uint8_t)(conn->seq >> 16);
-    seg[6] = (uint8_t)(conn->seq >> 8);
-    seg[7] = (uint8_t)(conn->seq);
-    /* Acknowledgment number */
-    seg[8] = (uint8_t)(conn->ack >> 24);
-    seg[9] = (uint8_t)(conn->ack >> 16);
-    seg[10] = (uint8_t)(conn->ack >> 8);
-    seg[11] = (uint8_t)(conn->ack);
-    /* Data offset (header length / 4) + flags */
+    seg[0] = (uint8_t)(sport >> 8); seg[1] = (uint8_t)sport;
+    seg[2] = (uint8_t)(dport >> 8); seg[3] = (uint8_t)dport;
+    wr32(seg + 4, seq);
+    wr32(seg + 8, ack);
     seg[12] = (uint8_t)((hdr_len / 4) << 4);
     seg[13] = flags;
-    /* Window size: actual free space (flow control), capped at the 16-bit field
-     * by tcp_window(): an empty 64 KiB buffer must not wrap to a zero window */
-    uint16_t window = tcp_window(conn);
     seg[14] = (uint8_t)(window >> 8);
-    seg[15] = (uint8_t)(window);
-    /* Checksum: filled below */
-    /* Urgent pointer: 0 */
-
-    /* MSS option in SYN+ACK: Kind=2, Len=4, MSS=1460 */
-    if (has_mss) {
+    seg[15] = (uint8_t)window;
+    if (flags & TCP_SYN) {
         seg[20] = 2;    /* Kind: MSS */
         seg[21] = 4;    /* Length */
-        seg[22] = 0x05; /* MSS high: 1460 */
-        seg[23] = 0xB4; /* MSS low */
+        seg[22] = (uint8_t)(TCP_MSS >> 8);
+        seg[23] = (uint8_t)TCP_MSS;
     }
-
-    /* Copy data payload */
-    if (data_len > 0)
-        tcp_memcpy(seg + hdr_len, data, data_len);
-
-    /* Compute TCP checksum */
-    uint16_t csum = tcp_checksum(ns->ip, conn->remote_ip, seg, seg_len);
+    if (data_len > 0) tcp_memcpy(seg + hdr_len, data, data_len);
+    uint16_t csum = tcp_checksum(ns->ip, dst_ip, seg, seg_len);
     seg[16] = (uint8_t)(csum >> 8);
-    seg[17] = (uint8_t)(csum);
+    seg[17] = (uint8_t)csum;
+    return ns_ip_send(dst_ip, 6, seg, seg_len);
+}
 
-    /* Send via IP layer — only advance seq on success */
-    if (ns_ip_send(conn->remote_ip, 6, seg, seg_len) != 0)
+/* Send at c->seq and advance it past what was sent (only on success) */
+int tcp_send_segment(ns_tcp_conn *c, uint8_t flags, const uint8_t *data, int len) {
+    if (tcp_xmit(c->remote_ip, c->local_port, c->remote_port, c->seq, c->ack,
+                 flags, tcp_window(c), data, len) != 0)
         return -1;
-
-    /* Update sequence number after successful send */
-    conn->seq += (uint32_t)data_len;
-    if (flags & TCP_SYN) conn->seq++;
-    if (flags & TCP_FIN) conn->seq++;
-
+    c->seq += (uint32_t)len;
+    if (flags & TCP_SYN) c->seq++;
+    if (flags & TCP_FIN) c->seq++;
     return 0;
 }
 
-/* Send a RST to reject unexpected packets */
-static void tcp_send_rst(const uint8_t *src_ip, uint16_t src_port,
-                         const uint8_t *dst_ip, uint16_t dst_port,
-                         uint32_t seq_num, uint32_t ack_num) {
-    uint8_t seg[20];
-    tcp_memset(seg, 0, 20);
-
-    seg[0] = (uint8_t)(src_port >> 8);
-    seg[1] = (uint8_t)(src_port);
-    seg[2] = (uint8_t)(dst_port >> 8);
-    seg[3] = (uint8_t)(dst_port);
-    seg[4] = (uint8_t)(seq_num >> 24);
-    seg[5] = (uint8_t)(seq_num >> 16);
-    seg[6] = (uint8_t)(seq_num >> 8);
-    seg[7] = (uint8_t)(seq_num);
-    seg[8] = (uint8_t)(ack_num >> 24);
-    seg[9] = (uint8_t)(ack_num >> 16);
-    seg[10] = (uint8_t)(ack_num >> 8);
-    seg[11] = (uint8_t)(ack_num);
-    seg[12] = 0x50; /* Data offset: 5 (20 bytes) */
-    seg[13] = TCP_RST | TCP_ACK;
-    seg[14] = 0; seg[15] = 0; /* Window = 0 */
-
-    uint16_t csum = tcp_checksum(src_ip, dst_ip, seg, 20);
-    seg[16] = (uint8_t)(csum >> 8);
-    seg[17] = (uint8_t)(csum);
-
-    ns_ip_send(dst_ip, 6, seg, 20);
+void tcp_send_rst(const uint8_t *dst_ip, uint16_t src_port, uint16_t dst_port,
+                  uint32_t seq, uint32_t ack) {
+    tcp_xmit(dst_ip, src_port, dst_port, seq, ack, TCP_RST | TCP_ACK, 0, (void *)0, 0);
 }
 
-/* ---- Public API ---- */
+/* ---- Output: data from tx_buf as the window allows, then a queued FIN ---- */
 
-int ns_tcp_listen(uint16_t port, ns_tcp_conn *conn) {
-    tcp_memset(conn, 0, sizeof(*conn));
-    conn->local_port = port;
-    conn->state = NS_TCP_LISTEN;
-    g_listener = conn;
-    return 0;
+/* Data bytes sent and not yet ACKed (the SYN and FIN take a number each) */
+static int tcp_in_flight(const ns_tcp_conn *c) {
+    int n = (int)(c->seq - c->snd_una);
+    if (c->syn_unacked) n--;
+    if (c->fin_sent && !c->fin_acked) n--;
+    return n;
 }
 
-int ns_tcp_accept(ns_tcp_conn *listener, ns_tcp_conn *client,
-                  int timeout_ms) {
-    tcp_memset(client, 0, sizeof(*client));
-    client->state = NS_TCP_CLOSED;
-    g_client = client;
-    g_client->local_port = listener->local_port;
-
-    /* Poll for incoming SYN */
-    for (int t = 0; t < timeout_ms; t++) {
-        ns_poll();
-
-        if (g_client->state == NS_TCP_ESTABLISHED) {
-            g_listener = listener; /* restore listener for next accept */
-            return 0;
-        }
-
-        gBS->Stall(1000); /* 1 ms */
+static void tcp_arm_rto(ns_tcp_conn *c) {
+    if (c->seq == c->snd_una) { c->rto_at = 0; return; }
+    if (!c->rto_at) {
+        uint64_t rto = (uint64_t)TCP_RTO_MS << (c->retries < 4 ? c->retries : 4);
+        if (rto > TCP_RTO_MAX_MS) rto = TCP_RTO_MAX_MS;
+        c->rto_at = ns_now_ms() + rto;
     }
-
-    g_client = (void *)0;
-    return -1; /* timeout */
 }
 
-int ns_tcp_send(ns_tcp_conn *conn, const void *data, int len) {
-    if (conn->state != NS_TCP_ESTABLISHED) return -1;
-
-    const uint8_t *p = (const uint8_t *)data;
-    int sent = 0;
-
-    while (sent < len) {
-        /* Send in MSS-sized chunks (1460 max data per segment) */
-        int chunk = len - sent;
-        if (chunk > 1460) chunk = 1460;
-
-        uint8_t flags = TCP_ACK | TCP_PSH;
-        if (tcp_send_segment(conn, flags, p + sent, chunk) != 0)
-            return sent > 0 ? sent : -1;  /* partial send or failure */
-        sent += chunk;
-
-        /* Brief stall to let remote process */
-        gBS->Stall(100);
+void tcp_output(ns_tcp_conn *c) {
+    if (c->state != NS_TCP_ESTABLISHED && c->state != NS_TCP_CLOSE_WAIT) {
+        if (c->state != NS_TCP_CLOSED && c->state != NS_TCP_SYN_SENT) tcp_arm_rto(c);
+        return;   /* a FIN (or SYN) may still be in flight */
     }
-
-    return sent;
-}
-
-/* After draining rx_buf: if the window we last advertised was under two
- * segments, tell the peer there is room again (else it waits on its
- * persist timer) */
-static void tcp_window_update(ns_tcp_conn *conn, int len_before) {
-    if (conn->state == NS_TCP_ESTABLISHED &&
-        NS_TCP_RX_BUF_SIZE - len_before < 2 * 1460)
-        tcp_send_segment(conn, TCP_ACK, (void *)0, 0);
-}
-
-int ns_tcp_recv(ns_tcp_conn *conn, void *buf, int max_len,
-                int timeout_ms) {
-    int len_before = conn->rx_len;
-    /* Return any buffered data first */
-    if (conn->rx_len > 0) {
-        int n = conn->rx_len;
-        if (n > max_len) n = max_len;
-        tcp_memcpy(buf, conn->rx_buf, n);
-
-        /* Shift remaining data */
-        int remaining = conn->rx_len - n;
-        if (remaining > 0) {
-            for (int i = 0; i < remaining; i++)
-                conn->rx_buf[i] = conn->rx_buf[n + i];
+    if (!c->fin_sent) {
+        for (;;) {
+            int off = tcp_in_flight(c);
+            int avail = c->tx_len - off;
+            if (avail <= 0) break;
+            int wnd = (int)(c->snd_wnd < TCP_CWND ? c->snd_wnd : TCP_CWND);
+            /* zero window: one byte at a time when the timer fires (a probe) */
+            if (wnd == 0 && off == 0 && c->retries > 0) wnd = 1;
+            int room = wnd - off;
+            if (room <= 0) break;
+            int chunk = avail < room ? avail : room;
+            if (chunk > TCP_MSS) chunk = TCP_MSS;
+            if (tcp_send_segment(c, TCP_ACK | TCP_PSH, c->tx_buf + off, chunk) != 0) break;
         }
-        conn->rx_len = remaining;
-        tcp_window_update(conn, len_before);
-        return n;
-    }
-
-    /* If FIN received and buffer empty, connection is done */
-    if (conn->rx_fin) return 0;
-
-    /* Poll for new data */
-    for (int t = 0; t < timeout_ms; t++) {
-        ns_poll();
-
-        if (conn->rx_len > 0) {
-            int n = conn->rx_len;
-            if (n > max_len) n = max_len;
-            tcp_memcpy(buf, conn->rx_buf, n);
-
-            int remaining = conn->rx_len - n;
-            if (remaining > 0) {
-                for (int i = 0; i < remaining; i++)
-                    conn->rx_buf[i] = conn->rx_buf[n + i];
-            }
-            conn->rx_len = remaining;
-            return n;
-        }
-
-        if (conn->rx_fin) return 0;
-        if (conn->state == NS_TCP_CLOSED) return -1;
-
-        gBS->Stall(1000); /* 1 ms */
-    }
-
-    return -1; /* timeout */
-}
-
-void ns_tcp_close(ns_tcp_conn *conn) {
-    if (conn->state == NS_TCP_CLOSING && conn->rx_fin && conn == g_out) {
-        /* The server closed first (HTTP/1.0): send our FIN, wait for its ACK */
-        tcp_send_segment(conn, TCP_FIN | TCP_ACK, (void *)0, 0);
-        for (int t = 0; t < 1000 && conn->state == NS_TCP_CLOSING; t++) {
-            ns_poll();
-            if (conn->state == NS_TCP_CLOSING) gBS->Stall(1000);
-        }
-    } else if (conn->state == NS_TCP_ESTABLISHED ||
-        conn->state == NS_TCP_SYN_RCVD) {
-        /* Send FIN+ACK */
-        tcp_send_segment(conn, TCP_FIN | TCP_ACK, (void *)0, 0);
-        conn->state = NS_TCP_FIN_WAIT_1;
-
-        /* Wait briefly for FIN+ACK from remote */
-        for (int t = 0; t < 2000; t++) {
-            ns_poll();
-            if (conn->state == NS_TCP_CLOSED ||
-                conn->state == NS_TCP_TIME_WAIT)
-                break;
-            gBS->Stall(1000);
+        if (c->fin_queued && tcp_in_flight(c) == c->tx_len &&
+            tcp_send_segment(c, TCP_FIN | TCP_ACK, (void *)0, 0) == 0) {
+            c->fin_sent = 1;
+            c->state = c->state == NS_TCP_CLOSE_WAIT ? NS_TCP_LAST_ACK : NS_TCP_FIN_WAIT_1;
         }
     }
-
-    conn->state = NS_TCP_CLOSED;
-
-    if (g_client == conn) g_client = (void *)0;
-    if (g_out == conn) g_out = (void *)0;
+    /* zero window with data waiting: the timer sends the probe */
+    if (c->seq == c->snd_una && c->tx_len > 0 && !c->rto_at)
+        c->rto_at = ns_now_ms() + TCP_RTO_MS;
+    else
+        tcp_arm_rto(c);
 }
 
-void ns_tcp_set_sink(ns_tcp_conn *conn, void *buf, uint64_t cap,
-                     uint64_t len) {
-    conn->sink = (uint8_t *)buf;
-    conn->sink_cap = cap;
-    conn->sink_len = len;
-    if (conn->state == NS_TCP_ESTABLISHED)
-        tcp_send_segment(conn, TCP_ACK, (void *)0, 0);   /* window update */
+void tcp_abort(ns_tcp_conn *c) {
+    if (c->state != NS_TCP_CLOSED && c->state != NS_TCP_TIME_WAIT)
+        tcp_send_rst(c->remote_ip, c->local_port, c->remote_port, c->seq, c->ack);
+    c->state = NS_TCP_CLOSED;
+    c->reset = 1;
+    c->rto_at = 0;
 }
 
-int ns_tcp_connect(const uint8_t *ip, uint16_t port, ns_tcp_conn *conn,
-                   int timeout_ms) {
-    if (!ns_is_ready()) return -1;
-    tcp_seed();
-    tcp_memset(conn, 0, sizeof(*conn));
-    tcp_memcpy(conn->remote_ip, ip, 4);
-    conn->remote_port = port;
-    conn->local_port = tcp_next_port;
-    tcp_next_port = tcp_next_port >= 65000 ? 49152 : (uint16_t)(tcp_next_port + 1);
-    uint32_t isn = tcp_isn;
-    tcp_isn += 64000;
-    conn->state = NS_TCP_SYN_SENT;
-    g_out = conn;
+/* ---- Timers: retransmit, give up, free closed slots ---- */
 
-    /* SYN, resent every second until SYN+ACK or the timeout */
-    for (int t = 0; t < timeout_ms; t++) {
-        if (t % 1000 == 0) {
-            conn->seq = isn;   /* a resent SYN reuses its seq */
-            int rc = tcp_send_segment(conn, TCP_SYN, (void *)0, 0);
-            conn->seq = isn + 1;
-            if (rc != 0 && t == 0) break;   /* ARP for the server failed */
+static void tcp_retransmit(ns_tcp_conn *c) {
+    int max = c->state == NS_TCP_SYN_RCVD ? TCP_SYN_RETRIES : TCP_MAX_RETRIES;
+    if (++c->retries > max) { tcp_abort(c); tcp_maybe_free(c); return; }
+    c->rto_at = 0;
+    c->seq = c->snd_una;                       /* go back to the oldest unacked */
+    if (c->fin_sent && !c->fin_acked) {
+        c->fin_sent = 0;
+        if (c->state == NS_TCP_FIN_WAIT_1) c->state = NS_TCP_ESTABLISHED;
+        else if (c->state == NS_TCP_LAST_ACK) c->state = NS_TCP_CLOSE_WAIT;
+        else if (c->state == NS_TCP_CLOSING) {
+            /* both FINs crossed: ours is all that is left to resend */
+            tcp_send_segment(c, TCP_FIN | TCP_ACK, (void *)0, 0);
+            c->fin_sent = 1;
         }
-        ns_poll();
-        if (conn->state == NS_TCP_ESTABLISHED) return 0;
-        if (conn->state == NS_TCP_CLOSED) break;   /* RST: port closed */
-        gBS->Stall(1000);
     }
-    conn->state = NS_TCP_CLOSED;
-    g_out = (void *)0;
-    return -1;
+    if (c->state == NS_TCP_SYN_RCVD && c->syn_unacked)
+        tcp_send_segment(c, TCP_SYN | TCP_ACK, (void *)0, 0);
+    tcp_output(c);
+    tcp_arm_rto(c);
 }
 
-/* ---- Handle incoming TCP segment ---- */
+static void tcp_tick_one(ns_tcp_conn *c, uint64_t now) {
+    if (c->rto_at && now >= c->rto_at) tcp_retransmit(c);
+    if (c->in_use && c->app_closed && now >= c->deadline) {
+        tcp_abort(c);
+        tcp_free(c);
+        return;
+    }
+    if (c->in_use) tcp_maybe_free(c);
+}
 
-void ns_tcp_handle(const uint8_t *ip_payload, int len,
-                   const uint8_t *src_ip) {
+void ns_tcp_tick(void) {
+    uint64_t now = ns_now_ms();
+    for (int i = 0; i < NS_TCP_POOL; i++)
+        if (g_tcp_pool[i].in_use) tcp_tick_one(&g_tcp_pool[i], now);
+    ns_tcp_conn *o = g_tcp_out;
+    if (o && o->rto_at && now >= o->rto_at && o->state != NS_TCP_SYN_SENT)
+        tcp_retransmit(o);
+}
+
+/* ---- Input ---- */
+
+static ns_tcp_conn *tcp_find(uint16_t lport, const uint8_t *ip, uint16_t rport) {
+    for (int i = 0; i < NS_TCP_POOL; i++) {
+        ns_tcp_conn *c = &g_tcp_pool[i];
+        if (c->in_use && c->local_port == lport && c->remote_port == rport &&
+            tcp_ip_eq(c->remote_ip, ip))
+            return c;
+    }
+    ns_tcp_conn *o = g_tcp_out;
+    if (o && o->state != NS_TCP_CLOSED && o->local_port == lport &&
+        o->remote_port == rport && tcp_ip_eq(o->remote_ip, ip))
+        return o;
+    return (void *)0;
+}
+
+/* A SYN for a listening port: a new slot in SYN_RCVD, or dropped (no RST)
+ * when the port's backlog or the pool is full, so the client resends it */
+static void tcp_passive_open(const tcp_listener *l, const uint8_t *src_ip, uint16_t src_port,
+                             uint16_t dst_port, uint32_t seq, uint16_t window) {
+    int pending = 0, held = 0, listeners = 0;
+    ns_tcp_conn *slot = (void *)0;
+    for (int i = 0; i < NS_TCP_LISTENERS; i++)
+        if (g_tcp_listen[i].port) listeners++;
+    for (int i = 0; i < NS_TCP_POOL; i++) {
+        ns_tcp_conn *c = &g_tcp_pool[i];
+        if (!c->in_use) { if (!slot) slot = c; continue; }
+        if (c->local_port != dst_port) continue;
+        held++;
+        if (!c->accepted && !c->reset) pending++;
+    }
+    if (!slot || pending >= l->backlog) return;
+    if (listeners > 1 && held >= NS_TCP_POOL - TCP_RESERVE) return;
+
+    ns_tcp_conn *c = slot;
+    /* rx_buf and tx_buf are 96 KB: reset only the fields, not the buffers */
+    c->rx_len = 0; c->rx_fin = 0;
+    c->sink = (void *)0; c->sink_cap = 0; c->sink_len = 0;
+    c->tx_len = 0;
+    c->fin_queued = c->fin_sent = c->fin_acked = 0;
+    c->reset = c->accepted = c->app_closed = 0;
+    c->retries = 0; c->rto_at = 0; c->deadline = 0;
+    tcp_memcpy(c->remote_ip, src_ip, 4);
+    c->remote_port = src_port;
+    c->local_port = dst_port;
+    c->ack = seq + 1;
+    c->seq = tcp_next_isn();
+    c->snd_una = c->seq;
+    c->snd_wnd = window;
+    c->syn_unacked = 1;
+    c->in_pool = 1;
+    c->in_use = 1;
+    c->state = NS_TCP_SYN_RCVD;
+    ns_arp_resolve(src_ip, c->remote_mac);
+    tcp_send_segment(c, TCP_SYN | TCP_ACK, (void *)0, 0);
+    tcp_arm_rto(c);
+}
+
+/* The peer ACKed up to `ack`: drop those bytes from tx_buf, take its window */
+static void tcp_process_ack(ns_tcp_conn *c, uint32_t ack, uint16_t window) {
+    c->snd_wnd = window;
+    if (!tcp_seq_lt(c->snd_una, ack) || tcp_seq_lt(c->seq, ack)) return;
+    uint32_t n = ack - c->snd_una;
+    if (c->syn_unacked) { c->syn_unacked = 0; n--; }
+    if (c->fin_sent && ack == c->seq) { c->fin_acked = 1; n--; }
+    int data = (int)n > c->tx_len ? c->tx_len : (int)n;
+    if (data > 0) {
+        for (int i = data; i < c->tx_len; i++) c->tx_buf[i - data] = c->tx_buf[i];
+        c->tx_len -= data;
+    }
+    c->snd_una = ack;
+    c->retries = 0;
+    c->rto_at = 0;
+}
+
+/* In-order data into the sink or rx_buf (dropped if the app let go) */
+static void tcp_take_data(ns_tcp_conn *c, const uint8_t *data, int len) {
+    if (c->app_closed) { c->ack += (uint32_t)len; return; }
+    if (c->sink) {
+        uint64_t space = c->sink_cap - c->sink_len;
+        int copy = (uint64_t)len > space ? (int)space : len;
+        if (copy > 0) {
+            tcp_memcpy(c->sink + c->sink_len, data, copy);
+            c->sink_len += (uint64_t)copy;
+        }
+        c->ack += (uint32_t)copy;
+        return;
+    }
+    int space = NS_TCP_RX_BUF_SIZE - c->rx_len;
+    int copy = len > space ? space : len;
+    if (copy > 0) {
+        tcp_memcpy(c->rx_buf + c->rx_len, data, copy);
+        c->rx_len += copy;
+    }
+    c->ack += (uint32_t)copy;
+}
+
+static void tcp_input(ns_tcp_conn *c, uint8_t flags, uint32_t seq, uint32_t ack,
+                      uint16_t window, const uint8_t *data, int data_len) {
+    if (flags & TCP_RST) {
+        c->state = NS_TCP_CLOSED;
+        c->reset = 1;
+        c->rto_at = 0;
+        tcp_maybe_free(c);
+        return;
+    }
+
+    if (c->state == NS_TCP_SYN_SENT) {
+        /* Expecting SYN+ACK that acknowledges our SYN */
+        if ((flags & TCP_SYN) && (flags & TCP_ACK) && ack == c->seq) {
+            c->ack = seq + 1;
+            c->snd_una = ack;
+            c->snd_wnd = window;
+            c->syn_unacked = 0;
+            c->state = NS_TCP_ESTABLISHED;
+            tcp_send_segment(c, TCP_ACK, (void *)0, 0);
+        }
+        return;
+    }
+
+    if (flags & TCP_SYN) {
+        /* Our SYN+ACK was lost: the peer resent its SYN */
+        if (c->state == NS_TCP_SYN_RCVD && seq + 1 == c->ack) {
+            c->seq = c->snd_una;
+            tcp_send_segment(c, TCP_SYN | TCP_ACK, (void *)0, 0);
+        }
+        return;
+    }
+
+    if (!(flags & TCP_ACK)) return;
+    tcp_process_ack(c, ack, window);
+
+    if (c->state == NS_TCP_SYN_RCVD) {
+        if (c->syn_unacked) return;
+        c->state = NS_TCP_ESTABLISHED;   /* now ns_tcp_accept can hand it out */
+    }
+
+    int data_states = c->state == NS_TCP_ESTABLISHED || c->state == NS_TCP_FIN_WAIT_1 ||
+                      c->state == NS_TCP_FIN_WAIT_2;
+    int need_ack = 0;
+    if (data_len > 0) {
+        if (data_states && seq == c->ack) tcp_take_data(c, data, data_len);
+        need_ack = 1;   /* in order or not: ACK what we have */
+    }
+    if (flags & TCP_FIN) {
+        /* Only an in-order FIN (every byte before it received) closes; else
+         * the peer resends the missing data first */
+        if (c->ack == seq + (uint32_t)data_len && !c->rx_fin) {
+            c->rx_fin = 1;
+            c->ack += 1;
+            if (c->state == NS_TCP_ESTABLISHED) c->state = NS_TCP_CLOSE_WAIT;
+            else if (c->state == NS_TCP_FIN_WAIT_1)
+                c->state = c->fin_acked ? NS_TCP_TIME_WAIT : NS_TCP_CLOSING;
+            else if (c->state == NS_TCP_FIN_WAIT_2) c->state = NS_TCP_TIME_WAIT;
+        }
+        need_ack = 1;
+    }
+
+    if (c->fin_acked) {
+        if (c->state == NS_TCP_FIN_WAIT_1) c->state = NS_TCP_FIN_WAIT_2;
+        else if (c->state == NS_TCP_CLOSING) c->state = NS_TCP_TIME_WAIT;
+        else if (c->state == NS_TCP_LAST_ACK) c->state = NS_TCP_CLOSED;
+    }
+
+    if (need_ack && c->state != NS_TCP_CLOSED)
+        tcp_xmit(c->remote_ip, c->local_port, c->remote_port, c->seq, c->ack,
+                 TCP_ACK, tcp_window(c), (void *)0, 0);
+    tcp_output(c);
+    if (c->state == NS_TCP_TIME_WAIT && c->in_pool) tcp_tw_add(c);
+    tcp_maybe_free(c);
+}
+
+void ns_tcp_handle(const uint8_t *ip_payload, int len, const uint8_t *src_ip) {
     if (len < 20) return;
-
-    /* Parse TCP header */
     uint16_t src_port = ((uint16_t)ip_payload[0] << 8) | ip_payload[1];
     uint16_t dst_port = ((uint16_t)ip_payload[2] << 8) | ip_payload[3];
-    uint32_t seq = ((uint32_t)ip_payload[4] << 24) |
-                   ((uint32_t)ip_payload[5] << 16) |
-                   ((uint32_t)ip_payload[6] << 8) |
-                   ip_payload[7];
-    /* ack number parsed but only needed for state transitions */
-    (void)ip_payload[8]; /* remote ack — used implicitly by state machine */
+    uint32_t seq = rd32(ip_payload + 4);
+    uint32_t ack = rd32(ip_payload + 8);
     int hdr_len = ((ip_payload[12] >> 4) & 0x0F) * 4;
     uint8_t flags = ip_payload[13];
-
+    uint16_t window = ((uint16_t)ip_payload[14] << 8) | ip_payload[15];
     if (hdr_len < 20 || hdr_len > len) return;
-
     const uint8_t *data = ip_payload + hdr_len;
     int data_len = len - hdr_len;
 
-    ns_state *ns = ns_get_state();
+    ns_tcp_conn *c = tcp_find(dst_port, src_ip, src_port);
+    /* A new SYN on a 4-tuple whose close we are still finishing: the peer
+     * is done with it, start over */
+    if (c && c->in_pool && (flags & TCP_SYN) && !(flags & TCP_ACK) &&
+        c->app_closed && c->state != NS_TCP_SYN_RCVD) {
+        tcp_free(c);
+        c = (void *)0;
+    }
+    if (c) { tcp_input(c, flags, seq, ack, window, data, data_len); return; }
 
-    /* The connection this segment belongs to: the server's client or ours */
-    ns_tcp_conn *c = (void *)0;
-    if (g_client && g_client->local_port == dst_port &&
-        g_client->remote_port == src_port &&
-        tcp_ip_eq(g_client->remote_ip, src_ip))
-        c = g_client;
-    else if (g_out && g_out->local_port == dst_port &&
-             g_out->remote_port == src_port &&
-             tcp_ip_eq(g_out->remote_ip, src_ip))
-        c = g_out;
-
-    /* RST — reset connection */
-    if (flags & TCP_RST) {
-        if (c) c->state = NS_TCP_CLOSED;
+    if (flags & TCP_RST) return;
+    const tcp_listener *l = tcp_find_listener(dst_port);
+    tcp_tw *tw = tw_find(src_ip, dst_port, src_port);
+    if ((flags & TCP_SYN) && !(flags & TCP_ACK) && l) {
+        if (tw) tw->until = 0;
+        tcp_passive_open(l, src_ip, src_port, dst_port, seq, window);
         return;
     }
-
-    /* ---- Check active connections first ---- */
-
-    if (c && c->state != NS_TCP_CLOSED && c->state != NS_TCP_LISTEN) {
-        switch (c->state) {
-        case NS_TCP_SYN_SENT: {
-            /* Expecting SYN+ACK that acknowledges our SYN */
-            uint32_t their_ack = ((uint32_t)ip_payload[8] << 24) |
-                                 ((uint32_t)ip_payload[9] << 16) |
-                                 ((uint32_t)ip_payload[10] << 8) |
-                                 ip_payload[11];
-            if ((flags & TCP_SYN) && (flags & TCP_ACK) && their_ack == c->seq) {
-                c->ack = seq + 1;
-                c->state = NS_TCP_ESTABLISHED;
-                tcp_send_segment(c, TCP_ACK, (void *)0, 0);
-            }
-            break;
-        }
-
-        case NS_TCP_SYN_RCVD:
-            /* Expecting ACK to complete handshake */
-            if (flags & TCP_ACK) {
-                c->state = NS_TCP_ESTABLISHED;
-            }
-            break;
-
-        case NS_TCP_ESTABLISHED:
-            /* Data or FIN */
-            if (data_len > 0) {
-                if (seq == c->ack && c->sink) {
-                    /* In-order segment: straight into the sink */
-                    uint64_t space = c->sink_cap - c->sink_len;
-                    int copy = (uint64_t)data_len > space ? (int)space : data_len;
-                    if (copy > 0) {
-                        tcp_memcpy(c->sink + c->sink_len, data, copy);
-                        c->sink_len += (uint64_t)copy;
-                    }
-                    c->ack = seq + (uint32_t)copy;
-                } else if (seq == c->ack) {
-                    /* In-order segment: append to rx_buf */
-                    int space = NS_TCP_RX_BUF_SIZE - c->rx_len;
-                    int copy = data_len;
-                    if (copy > space) copy = space;
-                    if (copy > 0) {
-                        tcp_memcpy(c->rx_buf + c->rx_len, data, copy);
-                        c->rx_len += copy;
-                    }
-                    c->ack = seq + (uint32_t)copy;
-                } else {
-                    /* Out-of-order or duplicate: drop, re-ACK expected seq */
-                }
-                tcp_send_segment(c, TCP_ACK, (void *)0, 0);
-            }
-            if (flags & TCP_FIN) {
-                /* Only an in-order FIN (every byte before it received)
-                 * closes; else the peer resends the missing data first */
-                if (c->ack == seq + (uint32_t)data_len) {
-                    c->rx_fin = 1;
-                    c->ack += 1;
-                    tcp_send_segment(c, TCP_ACK, (void *)0, 0);
-                    c->state = NS_TCP_CLOSING;
-                } else if (data_len == 0) {
-                    tcp_send_segment(c, TCP_ACK, (void *)0, 0);  /* re-ACK */
-                }
-            }
-            break;
-
-        case NS_TCP_FIN_WAIT_1:
-            if (flags & TCP_ACK) {
-                if (flags & TCP_FIN) {
-                    c->ack = seq + 1;
-                    tcp_send_segment(c, TCP_ACK, (void *)0, 0);
-                    c->state = NS_TCP_CLOSED;
-                } else {
-                    c->state = NS_TCP_FIN_WAIT_2;
-                }
-            }
-            break;
-
-        case NS_TCP_FIN_WAIT_2:
-            if (flags & TCP_FIN) {
-                c->ack = seq + 1;
-                tcp_send_segment(c, TCP_ACK, (void *)0, 0);
-                c->state = NS_TCP_CLOSED;
-            }
-            break;
-
-        case NS_TCP_CLOSING:
-            if (flags & TCP_ACK) {
-                c->state = NS_TCP_CLOSED;
-            }
-            break;
-        }
+    if (tw && data_len == 0) {
+        /* the peer's FIN (after we let the slot go), or a resend of it */
+        if (flags & TCP_FIN)
+            tcp_xmit(src_ip, dst_port, src_port, tw->seq, seq + 1, TCP_ACK, 0, (void *)0, 0);
         return;
     }
-
-    /* ---- Check listener for new SYN ---- */
-
-    if (g_listener && g_listener->state == NS_TCP_LISTEN &&
-        g_listener->local_port == dst_port &&
-        (flags & TCP_SYN) && !(flags & TCP_ACK)) {
-
-        /* New incoming connection */
-        if (!g_client) {
-            /* No accept pending — RST */
-            tcp_send_rst(ns->ip, dst_port, src_ip, src_port,
-                         0, seq + 1);
-            return;
-        }
-
-        /* Initialize client connection from SYN */
-        ns_tcp_conn *c = g_client;
-        tcp_memcpy(c->remote_ip, src_ip, 4);
-        c->remote_port = src_port;
-        c->local_port = dst_port;
-        c->ack = seq + 1;
-        c->seq = tcp_isn;
-        tcp_isn += 64000;
-        c->rx_len = 0;
-        c->rx_fin = 0;
-        c->state = NS_TCP_SYN_RCVD;
-
-        /* Resolve remote MAC for sending */
-        ns_arp_resolve(src_ip, c->remote_mac);
-
-        /* Send SYN+ACK */
-        tcp_send_segment(c, TCP_SYN | TCP_ACK, (void *)0, 0);
-        return;
-    }
-
-    /* No matching connection — send RST */
-    if (!(flags & TCP_RST)) {
-        uint32_t rst_seq = 0;
-        uint32_t rst_ack = seq + (uint32_t)data_len;
-        if (flags & TCP_SYN) rst_ack++;
-        if (flags & TCP_FIN) rst_ack++;
-        tcp_send_rst(ns->ip, dst_port, src_ip, src_port,
-                     rst_seq, rst_ack);
-    }
-}
-
-/* ---- Diagnostics ---- */
-
-static const char *tcp_state_name(int state) {
-    switch (state) {
-    case NS_TCP_CLOSED:      return "CLOSED";
-    case NS_TCP_LISTEN:      return "LISTEN";
-    case NS_TCP_SYN_RCVD:    return "SYN_RCVD";
-    case NS_TCP_ESTABLISHED: return "ESTABLISHED";
-    case NS_TCP_FIN_WAIT_1:  return "FIN_WAIT_1";
-    case NS_TCP_FIN_WAIT_2:  return "FIN_WAIT_2";
-    case NS_TCP_CLOSING:     return "CLOSING";
-    case NS_TCP_TIME_WAIT:   return "TIME_WAIT";
-    case NS_TCP_SYN_SENT:    return "SYN_SENT";
-    default:                 return "UNKNOWN";
-    }
-}
-
-static void tcp_print_dec(uint32_t val) {
-    if (val == 0) { efi_print_ascii("0"); return; }
-    char buf[12];
-    int i = 11;
-    buf[i] = '\0';
-    while (val > 0) { buf[--i] = '0' + (int)(val % 10); val /= 10; }
-    efi_print_ascii(&buf[i]);
-}
-
-void ns_tcp_diag(void) {
-    efi_print_ascii("  TCP state:\r\n");
-    if (g_listener) {
-        efi_print_ascii("    Listener: port ");
-        tcp_print_dec(g_listener->local_port);
-        efi_print_ascii(", state=");
-        efi_print_ascii(tcp_state_name(g_listener->state));
-        efi_print_ascii("\r\n");
-    } else {
-        efi_print_ascii("    Listener: none\r\n");
-    }
-
-    if (g_client && g_client->state != NS_TCP_CLOSED) {
-        efi_print_ascii("    Client: ");
-        /* Print remote IP */
-        for (int j = 0; j < 4; j++) {
-            int v = g_client->remote_ip[j];
-            char d[4]; int di = 0;
-            if (v >= 100) d[di++] = '0' + v / 100;
-            if (v >= 10) d[di++] = '0' + (v / 10) % 10;
-            d[di++] = '0' + v % 10;
-            d[di] = '\0';
-            efi_print_ascii(d);
-            if (j < 3) efi_print_ascii(".");
-        }
-        efi_print_ascii(":");
-        tcp_print_dec(g_client->remote_port);
-        efi_print_ascii(" state=");
-        efi_print_ascii(tcp_state_name(g_client->state));
-        efi_print_ascii(" seq=");
-        tcp_print_dec(g_client->seq);
-        efi_print_ascii(" ack=");
-        tcp_print_dec(g_client->ack);
-        efi_print_ascii(" rx_buf=");
-        tcp_print_dec((uint32_t)g_client->rx_len);
-        efi_print_ascii("\r\n");
-    } else {
-        efi_print_ascii("    Client: none\r\n");
-    }
-
-    efi_print_ascii("    ISN: ");
-    tcp_print_dec(tcp_isn);
-    efi_print_ascii("\r\n");
+    /* No matching connection — RST */
+    uint32_t rst_ack = seq + (uint32_t)data_len;
+    if (flags & TCP_SYN) rst_ack++;
+    if (flags & TCP_FIN) rst_ack++;
+    tcp_send_rst(src_ip, dst_port, src_port, (flags & TCP_ACK) ? ack : 0, rst_ack);
 }

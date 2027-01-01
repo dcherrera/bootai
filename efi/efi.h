@@ -839,6 +839,9 @@ EFI_STATUS efi_list_dir(const char *path);
 void efi_log_flush(void);
 UINTN efi_log_pos(void);
 const char *efi_log_buf(void);
+extern void (*efi_idle_hook)(void);             /* run while the REPL waits for a key */
+void efi_capture_begin(char *buf, UINTN max);   /* copy console output into buf (SSH exec) */
+UINTN efi_capture_end(void);                    /* stop; returns the bytes captured */
 
 /* Networking */
 EFI_STATUS efi_net_init(void);
@@ -856,6 +859,7 @@ typedef struct {
     EFI_TCP4_PROTOCOL *tcp4;       /* UEFI path (QEMU) */
     EFI_HANDLE child_handle;       /* UEFI path */
     ns_tcp_conn *ns_conn;          /* Custom path (Dell) — NULL on UEFI */
+    uint16_t ns_port;              /* Custom path listener: its port */
 } tcp4_conn_t;
 
 /* TCP4 server primitives */
@@ -867,6 +871,10 @@ void       tcp4_close(tcp4_conn_t *conn);
 
 /* HTTP server */
 void ba_http_serve(uint16_t port);
+/* Serve other connections from inside a long handler (between tokens) */
+void ba_http_pump(void);
+/* 1 if an /api/cmd body may run while a /v1 request is in progress */
+int  mgmt_cmd_ok_nested(const char *body, int body_len);
 
 /* Command execution (used by REPL and management API) */
 int ba_exec_cmd(const char *line);

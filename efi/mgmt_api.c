@@ -12,6 +12,7 @@
  */
 
 #include "efi.h"
+#include "efi/ssh_server.h"
 
 /* http_response type and helpers — defined in http_server.c */
 typedef struct {
@@ -146,6 +147,21 @@ static const char *mgmt_json_get_cmd(const char *json, int json_len, int *out_le
             }
         }
     }
+    return 0;
+}
+
+/* Commands that leave the model, the net stack and the busy handler alone,
+ * so they may run while a /v1 request is generating (ba_http_pump) */
+int mgmt_cmd_ok_nested(const char *body, int body_len) {
+    static const char *const ok[] = {
+        "meminfo", "memmap", "mpinfo", "netinfo", "netstat", "models",
+        "rtl8111", "e1000e", "iwn", "reboot",
+    };
+    int len;
+    const char *cmd = mgmt_json_get_cmd(body, body_len, &len);
+    if (!cmd) return 1;   /* answered with an error, nothing runs */
+    for (unsigned i = 0; i < sizeof(ok) / sizeof(ok[0]); i++)
+        if (mgmt_strlen(ok[i]) == len && mgmt_strncmp(cmd, ok[i], len) == 0) return 1;
     return 0;
 }
 
@@ -402,8 +418,8 @@ static void mgmt_hex32(uint32_t val, char *out) {
 void mgmt_handle_update(tcp4_conn_t *client, const char *auth_header,
                          int auth_header_len, const char *body_start,
                          int body_bytes_read, int content_length) {
-    /* 1. Auth check */
-    if (!mgmt_auth_check(auth_header, auth_header_len)) {
+    /* 1. Auth check (and off entirely while SSH is on, unless mgmt_api=1) */
+    if (!ba_ssh_mgmt_api_allowed() || !mgmt_auth_check(auth_header, auth_header_len)) {
         const char *r = "HTTP/1.0 403 Forbidden\r\n"
                         "Content-Type: application/json\r\n"
                         "Content-Length: 34\r\n\r\n"
@@ -598,6 +614,14 @@ void mgmt_handle_update(tcp4_conn_t *client, const char *auth_header,
 /* ---- Router ---- */
 
 void mgmt_route(http_request *req, http_response *resp) {
+    /* ssh=1: management is over SSH; the plaintext command, log and update endpoints are off
+     * unless mgmt_api=1 (David, 2027-01-01). /api/health stays. */
+    if (!ba_ssh_mgmt_api_allowed() && !(req->path_len == 11 && mgmt_strncmp(req->path, "/api/health", 11) == 0)) {
+        const char *body = "{\"ok\":false,\"error\":\"management API off while SSH is on (mgmt_api=1 keeps it)\"}";
+        http_format_response(resp, 403, "Forbidden", "application/json", body, mgmt_strlen(body));
+        return;
+    }
+
     /* Auth check */
     if (!mgmt_auth_check(req->auth_header, req->auth_header_len)) {
         const char *body = "{\"ok\":false,\"error\":\"unauthorized\"}";

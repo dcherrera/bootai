@@ -206,6 +206,10 @@ ba_model_arch ba_model_arch_of(const ba_model *m);
 /* Run forward pass — returns logits for next token */
 float* ba_model_forward(ba_model *m, const int *tokens, int n_tokens);
 
+/* Called between the layers of a forward pass when set: lets the host serve
+ * other work (BootAI: HTTP requests) while a generation runs */
+extern void (*ba_model_yield)(void);
+
 /* Sample next token from logits.
  * recent/n_recent: token history for repeat penalty (NULL/0 to disable). */
 int ba_model_sample(const float *logits, int vocab_size, ba_sample_config *config,

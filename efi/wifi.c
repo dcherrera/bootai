@@ -12,6 +12,7 @@
  */
 
 #include "efi.h"
+#include "efi/ssh_server.h"
 
 /* Protocol GUIDs */
 EFI_GUID gEfiWiFi2ProtocolGuid = {
@@ -469,6 +470,13 @@ static int parse_wifi_conf(const char *data, UINTN size, wifi_network_entry *ent
             if (vlen > 127) vlen = 127;
             wifi_memcpy(g_api_token, val, (UINTN)vlen);
             g_api_token[vlen] = '\0';
+            p = line_end;
+            while (p < end && (*p == '\n' || *p == '\r')) p++;
+            continue;
+        }
+
+        /* ssh=, ssh_port=, ssh_host_seed=, ssh_key= (efi/ssh_server.c) */
+        if (!in_network && ba_ssh_conf_line(ls, line_end)) {
             p = line_end;
             while (p < end && (*p == '\n' || *p == '\r')) p++;
             continue;

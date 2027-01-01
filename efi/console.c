@@ -22,6 +22,21 @@ void efi_log_flush(void) {
 UINTN efi_log_pos(void) { return log_pos; }
 const char *efi_log_buf(void) { return log_buf; }
 
+/* Output capture (SSH exec): while active, efi_print_ascii also copies into the caller's buffer. */
+static char *cap_buf;
+static UINTN cap_len, cap_max;
+
+void efi_capture_begin(char *buf, UINTN max) {
+    cap_buf = buf;
+    cap_max = max;
+    cap_len = 0;
+}
+
+UINTN efi_capture_end(void) {
+    cap_buf = 0;
+    return cap_len;
+}
+
 /* x86 port I/O for serial debug output */
 static inline void outb(uint16_t port, uint8_t val) {
     __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
@@ -68,6 +83,9 @@ void efi_print(const CHAR16 *str) {
 
 void efi_print_ascii(const char *str) {
     if (!str) return;
+
+    if (cap_buf)
+        for (const char *c = str; *c && cap_len < cap_max; c++) cap_buf[cap_len++] = *c;
 
     /* Tee to log buffer */
     if (!log_active && efi_fs_root()) log_active = 1;
