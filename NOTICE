@@ -8,4 +8,5 @@ Used under the 2-Clause BSD licence; the full text is in efi/crypto/MONOCYPHER-L
 
 mlkem-native v2.1.0 (efi/crypto/mlkem/), https://github.com/pq-code-package/mlkem-native
 Copyright (c) The mlkem-native project authors
-Licensed under Apache-2.0 OR ISC OR MIT; the full texts are in efi/crypto/mlkem/LICENSE.
+Offered under Apache-2.0 OR ISC OR MIT; BootAI uses it under the MIT licence. The full texts are in
+efi/crypto/mlkem/LICENSE.

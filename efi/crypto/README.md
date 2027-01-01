@@ -23,7 +23,8 @@ ML-KEM-768 (FIPS 203) for the `mlkem768x25519-sha256` key exchange in `ssh/ba_ss
 - **Upstream:** https://github.com/pq-code-package/mlkem-native (PQCA; a fork of the Kyber reference code, with
   CBMC proofs of memory and type safety for the C code and constant-time testing)
 - **Version:** v2.1.0 (tag commit `4d69d6b0358e678e3a694ea1bb8404a41770f68e`)
-- **Licence:** Apache-2.0 OR ISC OR MIT (`mlkem/LICENSE`, the upstream file with all three texts). See `NOTICE`.
+- **Licence:** Apache-2.0 OR ISC OR MIT (`mlkem/LICENSE`, the upstream file with all three texts); BootAI uses it
+  under MIT. See `NOTICE`.
 - **What is here:** upstream `mlkem/` without `src/native/`, `src/fips202/native/`, `mlkem_native_asm.S` and
   `README.md`: portable C only (no AVX2 or other assembly backends; BootAI runs on CPUs without AVX).
   `mlkem/SHA256SUMS` lists every file (`cd efi/crypto/mlkem && shasum -a 256 -c SHA256SUMS`).
