@@ -12,6 +12,7 @@
 #include "iwn/iwn.h"
 #include "e1000e/e1000e.h"
 #include "rtl8111/rtl8111.h"
+#include "drivers/nvk80/nvk80.h"
 #include "ba_ap.h"
 #include "efi/ba_entropy.h"
 #include "efi/ssh_server.h"
@@ -1639,6 +1640,12 @@ int ba_exec_cmd(const char *line) {
         return 0;
     }
 
+    /* gpu — NVIDIA GPU probe (K80 Phase 0): PCI, BARs, chip id, clocks, VBIOS */
+    if (str_eq(line, "gpu") || str_starts_with(line, "gpu ")) {
+        nv_cmd(line[3] ? line + 4 : "");
+        return 0;
+    }
+
     /* rng — which entropy sources SSH has */
     if (str_eq(line, "rng")) {
         ba_entropy_status();
@@ -1683,6 +1690,7 @@ static void command_repl(void) {
     efi_print_ascii("            netload <name|url>,\r\n");
     efi_print_ascii("            wifi [scan|connect|disconnect|save], mdns, iwn, netinfo,\r\n");
     efi_print_ascii("            e1000e [poll|arp], rtl8111 [poll|arp|dump|reset],\r\n");
+    efi_print_ascii("            gpu [pci|host|probe|barsize|map|clocks|vbios|cfg|rd|watch],\r\n");
     efi_print_ascii("            netdiag, meminfo, memmap, mpinfo, tensor, install, hdinfo,\r\n");
     efi_print_ascii("            diskscan, bootfix, reboot, exit\r\n");
     efi_print_ascii("\r\n");
