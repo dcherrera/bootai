@@ -11,6 +11,9 @@ CFLAGS = -O3 -ftree-vectorize -msse4.2 \
          -Wall -Wextra -std=c11 \
          -I .
 
+# -MMD -MP: each .o gets a .d listing the headers it read, so a header edit rebuilds it
+CFLAGS += -MMD -MP
+
 ifdef PROD
 CFLAGS += -DPROD
 endif
@@ -128,6 +131,9 @@ $(INGOT_SRC:.c=.o): %.o: %.c
 # uefi_libc.c uses only compiler-provided headers + efi.h — no JACLibc
 efi/uefi_libc.o: efi/uefi_libc.c
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+# Headers each object read (-MMD -MP): a header edit rebuilds every object that includes it
+-include $(ALL_OBJ:.o=.d)
 
 # Create FAT32 disk image with EFI binary + model + vocab
 # Size: model + vocab + 50MB headroom, rounded up to nearest MB
@@ -473,7 +479,7 @@ test-ssh-drbg: test/host/ssh/test_ssh_drbg.c ssh/ba_drbg.c ssh/ba_drbg.h $(SSH_C
 test-ssh: test-ssh-crypto test-ssh-mlkem test-ssh-session test-ssh-openssh test-ssh-drbg
 
 clean:
-	rm -f $(ALL_OBJ) $(PHASE1_OBJ) $(PHASE3_OBJ) $(PHASE4_OBJ) \
+	rm -f $(ALL_OBJ) $(ALL_OBJ:.o=.d) $(PHASE1_OBJ) $(PHASE3_OBJ) $(PHASE4_OBJ) \
 	      bootai.elf bootai.so bootai.efi bootai-p4.efi bootai-release.img
 	rm -rf esp/
 
