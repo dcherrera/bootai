@@ -133,6 +133,9 @@ int ba_ssh_done(const ba_ssh *s);
 /* Wipe all key material. Call after the connection is closed. */
 void ba_ssh_wipe(ba_ssh *s);
 
+/* "ssh-ed25519 AAAA…" for a host key seed (known_hosts / `ssh hostkey`). Returns the length or -1. */
+int ba_ssh_host_key_line(const uint8_t seed[32], char *out, size_t cap);
+
 /* ---- internal, shared by ba_ssh_transport.c / ba_ssh_auth.c / ba_ssh_channel.c ---- */
 
 #define SSH_MSG_DISCONNECT               1

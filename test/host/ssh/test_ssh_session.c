@@ -334,6 +334,15 @@ static void test_keys(void) {
     b64[20] = 0;
     snprintf(text, sizeof(text), "ssh-ed25519 %s x\n", b64);
     CHECK(ba_ssh_parse_authorized_keys(text, strlen(text), keys, 4) == -1, "keys: a cut-short key is refused");
+
+    const uint8_t net[4] = { 10, 10, 0, 13 }, m24[4] = { 255, 255, 255, 0 }, m0[4] = { 0, 0, 0, 0 };
+    const uint8_t g5[4] = { 10, 10, 0, 1 }, other[4] = { 10, 10, 1, 5 }, pub[4] = { 8, 8, 8, 8 };
+    const uint8_t home[4] = { 192, 168, 1, 20 }, c172[4] = { 172, 20, 3, 4 }, c172no[4] = { 172, 32, 0, 1 };
+    CHECK(ba_ssh_source_ok(g5, net, m24), "source: same /24 allowed");
+    CHECK(!ba_ssh_source_ok(other, net, m24), "source: other subnet refused");
+    CHECK(!ba_ssh_source_ok(pub, net, m24) && !ba_ssh_source_ok(pub, net, m0), "source: public address refused");
+    CHECK(ba_ssh_source_ok(home, net, m0) && ba_ssh_source_ok(c172, net, m0) && !ba_ssh_source_ok(c172no, net, m0),
+          "source: RFC 1918 ranges exactly (no mask)");
 }
 
 static void test_fuzz(void) {

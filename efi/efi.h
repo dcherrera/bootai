@@ -839,6 +839,9 @@ EFI_STATUS efi_list_dir(const char *path);
 void efi_log_flush(void);
 UINTN efi_log_pos(void);
 const char *efi_log_buf(void);
+extern void (*efi_idle_hook)(void);             /* run while the REPL waits for a key */
+void efi_capture_begin(char *buf, UINTN max);   /* copy console output into buf (SSH exec) */
+UINTN efi_capture_end(void);                    /* stop; returns the bytes captured */
 
 /* Networking */
 EFI_STATUS efi_net_init(void);

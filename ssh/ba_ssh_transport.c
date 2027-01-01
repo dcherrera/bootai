@@ -453,3 +453,20 @@ int ba_ssh_init(ba_ssh *s, const ba_ssh_config *cfg) {
     }
     return 0;
 }
+
+int ba_ssh_host_key_line(const uint8_t seed[32], char *out, size_t cap) {
+    uint8_t s[32], sk[64], pk[32], blob[64];
+    for (int i = 0; i < 32; i++) s[i] = seed[i];
+    crypto_ed25519_key_pair(sk, pk, s);
+    crypto_wipe(sk, sizeof(sk));
+    ba_wr w;
+    ba_wr_init(&w, blob, sizeof(blob));
+    ba_wr_cstr(&w, HOSTKEY_ALG);
+    ba_wr_str(&w, pk, 32);
+    size_t n = c_len(HOSTKEY_ALG);
+    if (cap < n + 2) return -1;
+    for (size_t i = 0; i < n; i++) out[i] = HOSTKEY_ALG[i];
+    out[n] = ' ';
+    int b = ba_b64_encode(blob, w.len, out + n + 1, cap - n - 1, 1);
+    return b < 0 ? -1 : (int)n + 1 + b;
+}

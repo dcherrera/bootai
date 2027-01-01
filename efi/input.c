@@ -202,6 +202,9 @@ static void redraw_from(const char *buf, int len, int cursor) {
 
 /* Combined wait+read: tries UEFI ReadKeyStroke first.
  * If it fails 50 times (~500ms), switches permanently to 8042 PS/2. */
+/* Called every 10 ms while the REPL waits for a key (network services: SSH). */
+void (*efi_idle_hook)(void);
+
 static EFI_STATUS read_key_auto(EFI_INPUT_KEY *key) {
     if (kb_mode == 2) goto ps2;
 
@@ -217,6 +220,7 @@ static EFI_STATUS read_key_auto(EFI_INPUT_KEY *key) {
             if (ps2_read_key(key)) { kb_mode = 2; return EFI_SUCCESS; }
 
             tries++;
+            if (efi_idle_hook) efi_idle_hook();
             if (gBS) gBS->Stall(10000); /* 10ms */
         }
     }
@@ -225,6 +229,7 @@ static EFI_STATUS read_key_auto(EFI_INPUT_KEY *key) {
     for (;;) {
         EFI_STATUS s = gST->ConIn->ReadKeyStroke(gST->ConIn, key);
         if (s == EFI_SUCCESS) return s;
+        if (efi_idle_hook) efi_idle_hook();
         if (gBS) gBS->Stall(10000);
     }
 
@@ -232,6 +237,7 @@ ps2:
     /* kb_mode == 2: 8042 PS/2 mode */
     for (;;) {
         if (ps2_read_key(key)) return EFI_SUCCESS;
+        if (efi_idle_hook) efi_idle_hook();
         if (gBS) gBS->Stall(10000);
     }
 }

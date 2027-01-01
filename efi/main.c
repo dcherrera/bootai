@@ -12,6 +12,8 @@
 #include "iwn/iwn.h"
 #include "e1000e/e1000e.h"
 #include "rtl8111/rtl8111.h"
+#include "efi/ba_entropy.h"
+#include "efi/ssh_server.h"
 
 /* Printf (provided by uefi_libc.c) */
 int uefi_printf(const char *fmt, ...);
@@ -782,6 +784,22 @@ int g_api_context = 0;
 
 /* Flag: set to 1 when reboot is requested via API (after response is sent) */
 int g_reboot_pending = 0;
+
+/* Flag: set to 1 when shutdown is requested over SSH (after the session ends) */
+int g_shutdown_pending = 0;
+
+/* REPL idle: keep our network stack and the SSH server going while waiting for a key */
+static void ssh_idle(void) {
+    ns_poll();
+    ba_ssh_server_poll();
+}
+
+void efi_shutdown(void) {
+    efi_print_ascii("  Shutting down...\r\n");
+    efi_log_flush();
+    gST->RuntimeServices->ResetSystem(EfiResetShutdown, EFI_SUCCESS, 0, 0);
+    for (;;) __asm__ volatile("hlt");
+}
 
 void efi_reboot(void) {
     efi_print_ascii("  Rebooting...\r\n");
@@ -1587,6 +1605,35 @@ int ba_exec_cmd(const char *line) {
         return 0;
     }
 
+    /* shutdown — power off (over SSH: after the session ends) */
+    if (str_eq(line, "shutdown")) {
+        if (g_api_context) {
+            efi_print_ascii("  Shutting down...\r\n");
+            g_shutdown_pending = 1;
+            return 0;
+        }
+        efi_shutdown();
+        return 0;
+    }
+
+    /* rng — which entropy sources SSH has */
+    if (str_eq(line, "rng")) {
+        ba_entropy_status();
+        return 0;
+    }
+
+    /* ssh hostkey — the host public key line (for known_hosts) */
+    if (str_eq(line, "ssh hostkey")) {
+        ba_ssh_server_hostkey();
+        return 0;
+    }
+
+    /* version — build date */
+    if (str_eq(line, "version")) {
+        efi_print_ascii("  BootAI, built " __DATE__ " " __TIME__ "\r\n");
+        return 0;
+    }
+
     /* reboot — reset system */
     if (str_eq(line, "reboot")) {
         if (g_api_context) {
@@ -1729,6 +1776,16 @@ static void __attribute__((used)) app_main(void) {
 
     /* Auto-connect WiFi if adapter present and wifi.conf exists */
     efi_wifi_auto_connect();
+
+    /* ssh=1: SSH on our own network stack (ns_*), reachable from the REPL and while serving */
+    if (ba_ssh_server_enabled()) {
+        if (ns_get_state()->driver != NS_DRIVER_NONE && ns_is_ready()) {
+            ba_ssh_server_start();
+            efi_idle_hook = ssh_idle;
+        } else {
+            efi_print_ascii("  ssh: NOT started: needs BootAI's own network stack (e1000e, rtl8111, iwn or SNP)\r\n");
+        }
+    }
 
     /* model= in the config: fetch the weights over the network before serving */
     if (efi_get_model_name()[0] && ns_is_ready()) {
