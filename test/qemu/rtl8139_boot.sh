@@ -9,7 +9,8 @@
 #   test/qemu/rtl8139_boot.sh e1000e  # regression: an e1000e NIC still gets its lease; rtl8111 stays out
 #
 # Env: EFI (default all_bootai.efi), TIMEOUT seconds (default 120), OUT dir (default build/qemu),
-#      HPORT host port for hostfwd (default 18471), API=open when the build has DEBUG_REMOTE=1.
+#      HPORT host port for hostfwd (default 18471), API=open when the build has DEBUG_REMOTE=1,
+#      SOAK=N (http mode, API=open): also run test/net/rtl8111_check.sh with an N-second soak.
 # Passes when every expected marker is in the serial log and no forbidden one is.
 # Starts one QEMU and kills only that pid.
 set -u
@@ -109,6 +110,12 @@ if [[ $mode == http && $ok == 1 ]]; then
         [[ $m == *'"ok":true'* ]] || { echo "FAIL ($mode): /api/cmd"; ok=0; }
     else
         [[ $code == 403 ]] || { echo "FAIL ($mode): /api/health should be 403 without a token"; ok=0; }
+    fi
+    if [[ $API == open && -n ${SOAK:-} ]]; then
+        # the board check the hardware runs, against the emulated chip
+        XID=748 LINK="100 Mbps half-duplex" bash test/net/rtl8111_check.sh "http://127.0.0.1:$HPORT" "$SOAK" \
+            | sed 's/^/  /'
+        [[ ${PIPESTATUS[0]} == 0 ]] || ok=0
     fi
 fi
 if (( pid > 0 )); then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
