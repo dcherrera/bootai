@@ -310,6 +310,30 @@ static int dhcp_wait_response(uint8_t expected_type, int timeout_ms) {
     return -1; /* timeout */
 }
 
+/* ---- Retransmission (RFC 2131 4.1) ----
+ * A lost DISCOVER or REQUEST is sent again after a doubling wait, randomized
+ * by up to 1 s. One try used to cost a board its network for the whole boot:
+ * after the PHY reset at probe our link is up before the peer's port forwards
+ * (a Linux bridge on an e1000e port notices the link up to ~2 s later), so a
+ * DISCOVER sent in that gap was dropped and never sent again. */
+
+#define DHCP_DISCOVER_TRIES 4   /* waits 2, 4, 8, 16 s (+ up to 1 s each) */
+#define DHCP_REQUEST_TRIES  3   /* waits 2, 4, 8 s */
+
+static int dhcp_try_ms(int attempt) {
+    return (2000 << attempt) + (int)(ns_entropy32() % 1000u);
+}
+
+static void dhcp_print_try(const char *what, int attempt, int tries) {
+    efi_print_ascii("  DHCP: ");
+    efi_print_ascii(what);
+    efi_print_ascii(" again (try ");
+    dhcp_print_dec(attempt + 1);
+    efi_print_ascii(" of ");
+    dhcp_print_dec(tries);
+    efi_print_ascii(")\r\n");
+}
+
 /* ---- Public API ---- */
 
 int ns_dhcp_run(void) {
@@ -321,28 +345,32 @@ int ns_dhcp_run(void) {
     iwn_rx_set_debug(1);
     iwn_snp_debug_state();
 
-    /* Bump XID for each run */
+    /* Bump XID for each run (retransmissions keep it, so a late reply counts) */
     dhcp_xid += 7;
 
     /* Bind port 68 to receive DHCP responses */
     ns_udp_bind(68, dhcp_rx_callback);
 
-    /* ---- DISCOVER ---- */
-    {
+    /* ---- DISCOVER, until an OFFER ---- */
+    int got_offer = 0;
+    for (int attempt = 0; attempt < DHCP_DISCOVER_TRIES && !got_offer; attempt++) {
         uint8_t msg[512];
         int len = dhcp_build_message(msg, sizeof(msg), DHCP_DISCOVER,
                                      (void *)0, (void *)0);
-        efi_print_ascii("  DHCP: DISCOVER (");
-        dhcp_print_dec(len);
-        efi_print_ascii(" bytes)\r\n");
+        if (attempt == 0) {
+            efi_print_ascii("  DHCP: DISCOVER (");
+            dhcp_print_dec(len);
+            efi_print_ascii(" bytes)\r\n");
+        } else {
+            dhcp_print_try("DISCOVER", attempt, DHCP_DISCOVER_TRIES);
+        }
         iwn_snp_debug_state();
         dhcp_send_raw(msg, len);
-        efi_print_ascii("  DHCP: TX done\r\n");
+        if (attempt == 0) efi_print_ascii("  DHCP: TX done\r\n");
         iwn_snp_debug_state();
+        got_offer = dhcp_wait_response(DHCP_OFFER, dhcp_try_ms(attempt)) == 0;
     }
-
-    /* Wait for OFFER (5s timeout) */
-    if (dhcp_wait_response(DHCP_OFFER, 5000) != 0) {
+    if (!got_offer) {
         iwn_rx_print_debug();
         iwn_snp_debug_state();
         iwn_rx_set_debug(0);
@@ -357,17 +385,20 @@ int ns_dhcp_run(void) {
     print_ip4(dhcp_server_ip);
     efi_print_ascii("\r\n");
 
-    /* ---- REQUEST ---- */
-    {
+    /* ---- REQUEST, until an ACK ---- */
+    uint8_t req_ip[4], req_server[4];
+    dhcp_memcpy(req_ip, dhcp_offered_ip, 4);
+    dhcp_memcpy(req_server, dhcp_server_ip, 4);
+    int got_ack = 0;
+    for (int attempt = 0; attempt < DHCP_REQUEST_TRIES && !got_ack; attempt++) {
         uint8_t msg[512];
-        int len = dhcp_build_message(msg, sizeof(msg), DHCP_REQUEST,
-                                     dhcp_offered_ip, dhcp_server_ip);
-        efi_print_ascii("  DHCP: REQUEST\r\n");
+        int len = dhcp_build_message(msg, sizeof(msg), DHCP_REQUEST, req_ip, req_server);
+        if (attempt == 0) efi_print_ascii("  DHCP: REQUEST\r\n");
+        else dhcp_print_try("REQUEST", attempt, DHCP_REQUEST_TRIES);
         dhcp_send_raw(msg, len);
+        got_ack = dhcp_wait_response(DHCP_ACK, dhcp_try_ms(attempt)) == 0;
     }
-
-    /* Wait for ACK (5s timeout) */
-    if (dhcp_wait_response(DHCP_ACK, 5000) != 0) {
+    if (!got_ack) {
         iwn_rx_print_debug();
         iwn_rx_set_debug(0);
         efi_print_ascii("  DHCP: no ACK received (timeout)\r\n");

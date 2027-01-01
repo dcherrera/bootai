@@ -19,6 +19,11 @@ ifdef DEBUG_REMOTE
 CFLAGS += -DDEBUG_REMOTE
 endif
 
+# Test builds only: lose the first N TX frames of each boot (test/qemu/rtl8139_boot.sh warmloop)
+ifdef NET_FAULT_DROP_TX
+CFLAGS += -DBA_NET_FAULT_DROP_TX=$(NET_FAULT_DROP_TX)
+endif
+
 # Phase 1: EFI layer only (console + input + memory)
 EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_tcp_api.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c \
             efi/ssh_server.c efi/ba_entropy.c ssh/ba_ssh_transport.c ssh/ba_ssh_auth.c ssh/ba_ssh_channel.c \
@@ -70,7 +75,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-ns-tcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-qemu-ssh
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-qemu-ssh
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -338,6 +343,13 @@ test-ns-tcp: $(NS_TCP_TEST_SRC) efi/ns_tcp_internal.h efi/ns_net.h efi/efi.h
 	mkdir -p build/test
 	cc -std=c11 -Wall -Wextra -Werror -O1 -fshort-wchar -I . -I efi -o build/test/test_ns_tcp $(NS_TCP_TEST_SRC)
 	./build/test/test_ns_tcp
+
+# ns_* DHCP client (efi/ns_dhcp.c): retransmission against a scripted server (test/host/ns_dhcp/)
+test-ns-dhcp: efi/ns_dhcp.c test/host/ns_dhcp/test_ns_dhcp.c efi/ns_net.h efi/efi.h
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -fshort-wchar -I . -I efi -o build/test/test_ns_dhcp \
+	   test/host/ns_dhcp/test_ns_dhcp.c efi/ns_dhcp.c
+	./build/test/test_ns_dhcp
 
 # parallel HTTP load for a board or QEMU's hostfwd (test/net/httpload.c)
 build/test/httpload: test/net/httpload.c
