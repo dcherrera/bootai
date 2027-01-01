@@ -12,11 +12,11 @@
 ## Phase 0: decisions + bank-3 setup
 
 - [ ] **0.1** David: remote power fallback (spec §14.1); Monocypher (spec §14.2, blocks Phase 6 only)
-- [ ] **0.2** David: names the board; bank-3 cabled to a free G5 `br0` port (spec §3). If it can't sit near G5, record the
+- [ ] **0.2** David: bank-3 (BTC-S37, spec §8) cabled to a free G5 `br0` port (spec §3). If it can't sit near G5, record the
       home-LAN proxy-DHCP fallback here and in spec §3 before Phase 1
-- [ ] **0.3** David: setup screens per spec §8 (UEFI only, network stack + IPv4 PXE, Secure Boot off, network first, AC power-on);
-      record board, RAM, NIC chip, CPU flags into spec §8
-- [ ] **0.4** If the onboard NIC can't UEFI-PXE: Intel UEFI NIC (spec §8), then redo 0.3
+- [ ] **0.3** David: setup screens per spec §8.2 (UEFI only, network stack + IPv4 PXE, Secure Boot off, network first, AC power-on);
+      record RAM and whether a UEFI IPv4 PXE entry appears for the Realtek into spec §8 (this confirms option (a))
+- [ ] **0.4** Only if the Realtek has no UEFI PXE: an Intel NIC with a UEFI ROM in a free slot (spec §8.1 (c)), then redo 0.3
 
 ## Phase 1: boot server on G5
 
@@ -89,7 +89,7 @@
 
 - [ ] **6.1** Run `bootai_ssh_plan.md` Phases 0-5 with the netboot changes in spec §6.2: host key seed in NV variable
       `BootAISshHostKey`; `authorized_keys` embedded from `config/authorized_keys` (git-ignored); push to RAM; no `reload --install`;
-      handoff in a volatile variable; source check 10.10.0.0/24 (needs 0.1 Monocypher)
+      handoff in a volatile variable; source check 10.10.0.0/24; entropy with no RDRAND (EFI_RNG probe, else jitter + DRBG) (needs 0.1 Monocypher)
 - [ ] **6.2** `ssh bank3` alias (ProxyJump g5) for David + agents (spec §6.3); `tools/dev_push.sh bank3` = build → push → reload → log
 - [ ] **6.3** Test: `ssh_plan` 2.4/3.4/5.5 gates pass on bank-3; host key survives a reboot and a promote; a key not in the embedded
       list is refused (red)

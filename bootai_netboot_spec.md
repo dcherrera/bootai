@@ -229,7 +229,7 @@ In netboot mode, after network + config, BootAI:
 - Then `ba_model_load_buffer(buf, size)` for weights and a buffer variant of `ba_tokenizer_load` for the vocab (new:
   `ba_tokenizer_load_buffer`).
 - **RAM:** the fetch buffer is the model's buffer: one copy, no file-cache double. It needs weights + KV + activations to fit.
-  bank-3's RAM decides the largest model [check once David names the board].
+  bank-3's RAM decides the largest model (8 GB on bank-1, §8; bank-3 [check]).
 - **Throughput [est]:** `ns_tcp` advertises at most a 64 KB window with no scaling, so the ceiling is window / RTT. On a switched
   1 Gbit link (RTT about 0.2 ms) that is well above wire speed, so the real limit is per-packet SNP polling cost. Guess 20-60 MB/s:
   a 0.5B Q8 model (about 0.5 GB) in 10-25 s, 3B Q8 (about 3.2 GB) in 1-3 min. **Measured in plan Phase 5** and recorded here.
@@ -286,6 +286,7 @@ Everything in `bootai_ssh_spec.md` §3-§10 holds (protocol subset, Monocypher, 
 | Handoff record (§7) | `/bootai/stage/handoff` file | a volatile UEFI variable `BootAIHandoff` (BS only, not NV) |
 | LAN-only check (§8) | refuse non-RFC1918 sources | also refuse sources outside the node's own subnet (10.10.0.0/24) |
 | Enable (§8) | `ssh=1` in `wifi.conf` | `ssh=1` in `bootai.conf`; the kill switch = set `ssh=0` on G5 and reboot |
+| Entropy (§5, plan 0.2) | `EFI_RNG_PROTOCOL`, else RDRAND + TSC jitter | **The Pentium 2117U has no RDRAND** [fact, §8]. So it is `EFI_RNG_PROTOCOL` (probe on bank-3; Aptio 4.6.5 may not have it) [check], else a CPU-jitter collector with SP 800-90B-style health tests feeding a ChaCha20 DRBG, whose state is carried across boots in an NV variable. ssh plan 0.2 decides from the probe. It must not fall back silently (ssh spec §5 still holds). |
 
 **Agent access:** agents reach the other boxes with their own keys, so the agent key is in `config/authorized_keys` by default
 (`bootai_ssh_spec.md` §11.2, decided here by consistency). David removes it by editing that file and promoting.
@@ -347,9 +348,33 @@ The board's PXE fails and the firmware falls to the next boot option. With no di
 order to **network only, retry** if the setup offers it [check]. Otherwise a power cycle once G5 is back does it. After Phase 1b, the
 disk install is the fallback boot (§10.4).
 
-## 8. What bank-3's firmware must support (setup-screen checklist)
+## 8. bank-3's board and firmware
 
-David names the board. Then check these in its setup screens (names vary by vendor):
+**Board: Intel BTC-S37**, the same board as bank-1 and bank-2 (David, 2026-12-31). Read from bank-1 on 2026-12-31 [fact]:
+
+| Item | Value |
+|---|---|
+| Firmware | AMI Aptio, BIOS 4.6.5, dated 05/12/2021 |
+| Boot mode today | UEFI (Ubuntu via `\EFI\UBUNTU\GRUBX64.EFI`). CSM is on: there is a legacy `BBS(HD)` entry. **No network boot entries are listed**, consistent with the network stack being off [check on bank-3]. |
+| CPU | Pentium 2117U: SSE4.2 yes (BootAI's `-msse4.2` build runs), **no AVX, no RDRAND** |
+| RAM | 8 GB on bank-1 (7 GiB usable shown). bank-3 [check] |
+| Wired NIC | Realtek RTL8111/8168 [10ec:8168] rev 07 (Linux r8169) |
+| Wi-Fi | USB RTL8821AU dongle: unsupported by BootAI and not used |
+| Option ROMs | The board does not run GPU option ROMs at POST (`k80_quirk` README). This does not affect the onboard NIC's UEFI driver, which is part of the BIOS image. |
+
+### 8.1 The NIC path on the RTL8111: pick (a)
+
+BootAI's own drivers are e1000e and iwn, and neither matches the RTL8111.
+
+| Option | What | Cost | Verdict |
+|---|---|---|---|
+| **(a) Firmware UEFI UNDI + SNP** | Aptio's Realtek UEFI UNDI driver PXE-boots the board. BootAI stays in boot services and runs `ns_*` over that driver's `EFI_SIMPLE_NETWORK_PROTOCOL` (§5.2). | 0 lines of driver code. Only the §5.2 work. | **Pick.** Netboot needs a firmware UEFI driver for the boot NIC anyway: no UNDI, no PXE. So whenever netboot works at all, the SNP is there and (a) works. |
+| (b) Our own RTL8111 driver | A new `rtl8168/` like `e1000e/`: MAC-version detect (TxConfig), PHY init, RX/TX descriptor rings, polled. Then `ns_*` runs over it. | [est] 1,000-1,500 lines, 1-3 weeks. Risk in per-chip PHY setup: Linux r8169 loads `rtl_nic` firmware patches for many chip versions. r8169 is GPL-2.0, so it can be studied but not copied (licences are David's). | **Not for netboot.** It adds nothing once (a) works. It is only useful for USB/disk boots on a board whose firmware has no network stack. Planned later, if ever. |
+| (c) Intel NIC in a PCIe slot | The no-K80 bank-3 has free slots. An Intel card with a UEFI PXE ROM gives the firmware a PXE path plus SNP (used exactly as in (a)). An 82574L is also on BootAI's e1000e list, for non-netboot modes. | ~$10-20 used. Many 82574L desktop cards ship with a legacy-only boot ROM, and the UEFI image is flashed with Intel BootUtil [check the card's ROM before buying]. | **Fallback**, only if §8.2's check shows the BTC-S37 has no UEFI UNDI for the RTL8111. |
+
+### 8.2 Setup-screen checklist
+
+Check these in bank-3's Aptio setup (names vary between builds):
 
 | Setting | Needed value | Why |
 |---|---|---|
@@ -363,11 +388,10 @@ David names the board. Then check these in its setup screens (names vary by vend
 | Fast Boot | off while bringing up | Some fast-boot modes skip NIC init |
 | Wake on LAN | optional | A spare way back from "off" |
 | RAM | record the size | decides the largest model (§5.6) |
-| Onboard NIC chip | record it (Intel / Realtek / Broadcom) | Realtek UEFI UNDI ROMs on older boards are the usual failure [check] |
-| CPU | record SSE4.2 / AVX | BootAI is built `-msse4.2` [fact, Makefile]; a CPU without SSE4.2 needs a build flag change |
+| **UEFI IPv4 PXE entry for the Realtek** | after enabling the network stack, a boot entry like "UEFI: IPv4 Realtek PCIe GBE Family Controller" appears | **The (a)/(c) test.** If it appears, (a) is confirmed. If it doesn't, with CSM off and the network stack on, it's (c). |
+| Security / TPM | record only | EFI_RNG_PROTOCOL availability is probed in software (§6.2) |
 
-**If the onboard NIC can't UEFI-PXE:** a used Intel PCIe NIC with a UEFI ROM fixes it (82574L, about $10-20 used: also on the
-e1000e list, which helps in non-netboot modes; or an I210). That's a purchase only if the check fails.
+**If the Realtek has no UEFI PXE:** option (c) in §8.1. It's a purchase only if the check fails.
 
 ## 9. Parts and setup for bank-3 (David)
 
@@ -376,11 +400,11 @@ e1000e list, which helps in non-netboot modes; or an I210). That's a purchase on
 | Ethernet cable, bank-3 to a free G5 port | required | have one / ~$5 |
 | Monitor + keyboard | first BIOS setup only | borrow |
 | Shelly Plug US Gen4 (or the USB relay alternative) | recommended (§7.3, decision card) | ~$20 (relay ~$5-10) |
-| Intel UEFI-PXE NIC | only if §8's NIC check fails | ~$10-20 used |
+| Intel UEFI-PXE NIC | only if the §8.2 Realtek check fails (§8.1 (c)) | ~$10-20 used |
 | SATA SSD/HDD | Phase 1b only | a spare |
 | No USB stick, no OS disk | — | — |
 
-David's setup steps: set §8 in the board's setup; cable it to G5; read its MAC (on the setup screen, or from the dnsmasq log on the
+David's setup steps: set §8.2 in the board's setup; cable it to G5; read its MAC (on the setup screen, or from the dnsmasq log on the
 first PXE attempt; the plan's 1.5 reads it from the log for him); plug in the smart plug; add the `bank3` SSH alias.
 
 ## 10. Phase 1b: disks and installing to disk (after netboot works)
@@ -466,7 +490,7 @@ From `bootai-k80-research.md` §5. Each needs bank-3 with a K80 fitted, which ne
 1. **Remote power fallback:** the Shelly Plug US Gen4 (~$20, recommended), a USB relay on the reset header (~$5-10, needs wiring), or
    neither (watchdog only, manual power). Decision card.
 2. **Monocypher in BootAI** (`bootai_ssh_spec.md` §11.1): blocks stage B only. Stage A and all of netboot don't need it. Decision card.
-3. **Which board is bank-3:** David names it. §8's checklist is then filled in here.
+3. Board: **resolved**. It is a BTC-S37 like bank-1 (§8). The open item is only the §8.2 Realtek UEFI PXE check at setup.
 4. Still open from the ssh spec, not needed for Phase 1: §11.3 (the HTTP API once SSH exists).
 
 ## 15. Where it lives
