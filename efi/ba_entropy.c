@@ -99,7 +99,7 @@ void ba_entropy_status(void) {
     efi_print_ascii(g_drbg.seeded ? "seeded\r\n" : "NOT seeded (SSH refused)\r\n");
 
     /* jitter diagnostics from the last sample set: the commonest low byte's count in its worst
-     * 512-sample window (the APT fails above 410), and the range of TSC deltas */
+     * 512-sample window (the APT fails above BA_APT_CUTOFF), and the range of TSC deltas */
     int worst = 0;
     for (int w = 0; w + BA_APT_WINDOW <= BA_JITTER_SAMPLES; w += BA_APT_WINDOW) {
         uint16_t hist[256] = { 0 };
