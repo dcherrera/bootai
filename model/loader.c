@@ -814,6 +814,8 @@ void ba_model_free(ba_model *m) {
     uefi_free(m);
 }
 
+void (*ba_model_yield)(void);
+
 /* ba_model_forward dispatches to architecture-specific forward */
 float* ba_model_forward(ba_model *m, const int *tokens, int n_tokens) {
     float *logits = 0;

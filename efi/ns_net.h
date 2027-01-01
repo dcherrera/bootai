@@ -44,14 +44,18 @@ typedef struct {
 /* ---- TCP connection ---- */
 
 #define NS_TCP_RX_BUF_SIZE 65536
+#define NS_TCP_TX_BUF_SIZE 32768  /* sent but unacked + not yet sent */
+#define NS_TCP_POOL        8      /* inbound connections at once, over every listener */
+#define NS_TCP_LISTENERS   4      /* ports listened on at once (HTTP, SSH, ...) */
+#define NS_TCP_BACKLOG     8      /* handshakes + unaccepted connections per port */
 
 struct ns_tcp_conn {
     uint8_t  remote_ip[4];
     uint8_t  remote_mac[6];
     uint16_t local_port;
     uint16_t remote_port;
-    uint32_t seq;             /* Our sequence number */
-    uint32_t ack;             /* Their sequence number */
+    uint32_t seq;             /* Our next sequence number (snd_nxt) */
+    uint32_t ack;             /* Their next sequence number (rcv_nxt) */
     int      state;
     uint8_t  rx_buf[NS_TCP_RX_BUF_SIZE];
     int      rx_len;          /* Bytes in rx_buf */
@@ -61,6 +65,24 @@ struct ns_tcp_conn {
     uint8_t *sink;
     uint64_t sink_cap;
     uint64_t sink_len;
+    /* Send side: tx_buf holds the bytes from snd_una on (sent, then unsent),
+     * kept until the peer ACKs them so a lost segment is resent */
+    uint32_t snd_una;         /* Oldest unacked sequence number */
+    uint32_t snd_wnd;         /* Peer's advertised window */
+    uint8_t  tx_buf[NS_TCP_TX_BUF_SIZE];
+    int      tx_len;
+    uint8_t  syn_unacked;     /* our SYN (or SYN+ACK) is not acked yet */
+    uint8_t  fin_queued;      /* close(): send a FIN once tx_buf drains */
+    uint8_t  fin_sent;
+    uint8_t  fin_acked;
+    uint8_t  reset;           /* RST received, or retransmits gave up */
+    uint8_t  in_pool;         /* a pool slot (inbound), not caller storage */
+    uint8_t  in_use;          /* pool slot taken */
+    uint8_t  accepted;        /* handed to the application by ns_tcp_accept */
+    uint8_t  app_closed;      /* the application let go (ns_tcp_close) */
+    int      retries;         /* retransmits since the last new ACK */
+    uint64_t rto_at;          /* ms: resend from snd_una then, 0 = nothing in flight */
+    uint64_t deadline;        /* ms: a closed-by-app slot is freed by then */
 };
 
 /* TCP states */
@@ -73,6 +95,12 @@ struct ns_tcp_conn {
 #define NS_TCP_CLOSING     6
 #define NS_TCP_TIME_WAIT   7
 #define NS_TCP_SYN_SENT    8
+#define NS_TCP_CLOSE_WAIT  9
+#define NS_TCP_LAST_ACK    10
+
+/* ns_tcp_read / ns_tcp_write results besides a byte count */
+#define NS_TCP_EOF   (-1)     /* peer sent FIN and every byte was read */
+#define NS_TCP_RESET (-2)     /* RST, or the peer stopped ACKing */
 
 /* ---- UDP port callback ---- */
 
@@ -94,7 +122,7 @@ int      ns_snp_rx(uint8_t *frame, int max, int *len);
 int      ns_is_ready(void);      /* 1 after DHCP */
 void     ns_get_ip(uint8_t *ip);  /* Copy our IP */
 void     ns_get_mac(uint8_t *mac);
-void     ns_poll(void);           /* Process one pending frame */
+void     ns_poll(void);           /* Process the pending frames, then TCP timers */
 
 /* ---- ARP ---- */
 
@@ -124,13 +152,27 @@ void     ns_udp_unbind(uint16_t port);
 
 /* ---- TCP ---- */
 
-int      ns_tcp_listen(uint16_t port, ns_tcp_conn *conn);
-int      ns_tcp_accept(ns_tcp_conn *listener, ns_tcp_conn *client,
-                       int timeout_ms);
+/* Server side: a fixed pool of NS_TCP_POOL connections shared by every
+ * listener. The stack completes handshakes on its own (ns_poll), so a SYN
+ * that lands while the application is busy waits in the backlog instead of
+ * getting a RST. A SYN past the backlog or the pool is dropped: the client
+ * resends it. */
+int      ns_tcp_listen(uint16_t port, int backlog);  /* 0, or -1: table full */
+void     ns_tcp_unlisten(uint16_t port);             /* RSTs its unaccepted conns */
+ns_tcp_conn *ns_tcp_accept(uint16_t port);           /* non-blocking: NULL = none */
+/* Non-blocking I/O: bytes moved, 0 = nothing yet / tx full, or NS_TCP_EOF / NS_TCP_RESET */
+int      ns_tcp_read(ns_tcp_conn *conn, void *buf, int max_len);
+int      ns_tcp_write(ns_tcp_conn *conn, const void *data, int len);
+/* Blocking: queue every byte (polling while tx_buf is full): len, or -1 */
 int      ns_tcp_send(ns_tcp_conn *conn, const void *data, int len);
+/* Blocking: wait up to timeout_ms for data: bytes, 0 = EOF, -1 = timeout / reset */
 int      ns_tcp_recv(ns_tcp_conn *conn, void *buf, int max_len,
                      int timeout_ms);
+/* Pool connection: queue a FIN after the unsent data and return; the stack
+ * frees the slot when the close completes. A connect()ed one waits up to 1 s. */
 void     ns_tcp_close(ns_tcp_conn *conn);
+void     ns_tcp_peer(const ns_tcp_conn *conn, uint8_t ip[4], uint16_t *port);
+int      ns_tcp_unsent(const ns_tcp_conn *conn);     /* bytes not yet ACKed */
 /* Active open (client side). One outbound connection at a time, separate
  * from the server's, so a fetch can run from inside an API request. */
 int      ns_tcp_connect(const uint8_t *ip, uint16_t port, ns_tcp_conn *conn,
@@ -141,6 +183,9 @@ void     ns_tcp_set_sink(ns_tcp_conn *conn, void *buf, uint64_t cap,
                          uint64_t len);
 void     ns_tcp_handle(const uint8_t *ip_payload, int len,
                        const uint8_t *src_ip);
+void     ns_tcp_tick(void);       /* retransmits + timeouts; ns_poll runs it */
+uint64_t ns_now_ms(void);         /* monotonic ms (TSC) */
+uint32_t ns_entropy32(void);      /* TSC bits: ISNs, ephemeral ports */
 
 /* ---- Internal: raw frame send ---- */
 
