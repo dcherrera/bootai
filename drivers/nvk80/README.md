@@ -22,10 +22,18 @@ falcon assembler (C, no envytools). No NVIDIA firmware is used.
 Bring-up on a die (in this order; each prints what it read back):
 
     gpu map N ADDR         BAR0 (the firmware leaves it unassigned)
-    gpu gr N on            PGRAPH out of reset (PMC_ENABLE bit 12)
-    gpu ring N start       PRI ring start, the VBIOS devinit sequence: GPC registers answer after it
+    gpu devinit N run      the die's own VBIOS init scripts (PLLs, memory, PRI ring, POSTed bit)
+    gpu gr N pgob          power up PGRAPH's gated units (after it, 0x400xxx answers)
+    gpu falcon N ctxctl    the gk110 context-switch microcode with its register lists: FECS and every
+                           GPCCS report ready (SCRATCH0 bit 31) and the context size
+    gpu vram N test [MB]   VRAM through PRAMIN: 4 KB of every MB, then MB dense
+
+    gpu devinit N parse    walk the scripts without running them; `make nvk80-nvinit` builds
+                           build/nvk80/nvinit, which runs them over a VBIOS file against a register file
+    gpu ring N start       the PRI ring start alone (devinit does it too)
     gpu falcon N probe     our probe program on FECS and every GPCCS: each must answer its mailbox
-    gpu falcon N ctxctl    the gk110 context-switch microcode: upload, read back, start FECS
     gpu falcon N           status; gpu falcon N dump fecs|gpcI imem|dmem OFF COUNT reads memory back
 
-Writes go only where `nv_wr_allowed` says (PMC_ENABLE, 0x260, the PRI ring start, FECS/GPCCS).
+Writes go only where `nv_wr_allowed` says (PMC_ENABLE, 0x260, the PRI ring start, FECS/GPCCS, the
+power-gate steps, PRAMIN), except devinit's: those go where the VBIOS says, never to the die's PCI
+identity in the config mirror or to the PROM.

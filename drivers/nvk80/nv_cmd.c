@@ -14,6 +14,8 @@
  *   gpu vbios N hex OFF LEN  hex of the image read last (LEN <= 65536)
  *   gpu rd N OFF [COUNT]     raw BAR0 dwords (COUNT <= 64)
  *   gpu decode N on          turn on memory decode on die N (only when the firmware left it off)
+ *   gpu devinit N [parse|run [trace]]   the VBIOS init scripts (nv_devinit.c)
+ *   gpu vram N [test [MB]]   VRAM size; PRAMIN pattern test (nv_vram.c)
  */
 
 #include "nv_internal.h"
@@ -742,12 +744,29 @@ int nv_cmd(const char *s) {
         nv_cmd_wr(die, (uint32_t)off, (uint32_t)val);
         return 0;
     }
-    if (is(&a, 0, "gr") && die >= 0 && (a.n == 2 || is(&a, 2, "on") || is(&a, 2, "off") || is(&a, 2, "reset"))) {
+    if (is(&a, 0, "gr") && die >= 0 && (a.n == 2 || is(&a, 2, "on") || is(&a, 2, "off") || is(&a, 2, "reset") || is(&a, 2, "pgob"))) {
         nv_cmd_gr(die, a.n > 2 ? a.w[2] : "");
         return 0;
     }
     if (is(&a, 0, "ring") && die >= 0 && (a.n == 2 || is(&a, 2, "start"))) {
         nv_cmd_ring(die, a.n > 2);
+        return 0;
+    }
+    if (is(&a, 0, "devinit") && die >= 0 &&
+        (a.n == 2 || (a.n == 3 && (is(&a, 2, "parse") || is(&a, 2, "run"))) ||
+         (a.n == 4 && is(&a, 2, "run") && is(&a, 3, "trace")))) {
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_devinit(die, a.n > 2 ? a.w[2] : "");
+        return 0;
+    }
+    if (is(&a, 0, "vram") && die >= 0 && (a.n == 2 || (is(&a, 2, "test") && a.n <= 4))) {
+        uint64_t mb = 4;
+        if (a.n == 4 && (num(&a, 3, &mb) != 0 || mb > 0x10000u)) {
+            nv_puts("  gpu: vram N test [MB] (dense MB, default 4)\r\n");
+            return 0;
+        }
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_vram(die, a.n > 2, (uint32_t)mb);
         return 0;
     }
     if (is(&a, 0, "falcon") && die >= 0 && (a.n == 2 || is(&a, 2, "probe") || is(&a, 2, "ctxctl"))) {
@@ -777,7 +796,8 @@ int nv_cmd(const char *s) {
     nv_puts("  usage: gpu | gpu pci | gpu host | gpu probe|barsize|clocks [N]\r\n"
             "         gpu watch N MS | gpu map N ADDR | gpu vbios [N] [handle|prom] | gpu vbios N hex OFF LEN\r\n"
             "         gpu cfg N | gpu rd N OFF [COUNT] | gpu decode N on\r\n"
-            "         gpu wr N OFF VAL | gpu gr N [on|off|reset] | gpu ring N [start] | gpu falcon N [probe|ctxctl]\r\n"
-            "         gpu falcon N dump fecs|gpcI imem|dmem OFF COUNT\r\n");
+            "         gpu wr N OFF VAL | gpu gr N [on|off|reset|pgob] | gpu ring N [start] | gpu falcon N [probe|ctxctl]\r\n"
+            "         gpu falcon N dump fecs|gpcI imem|dmem OFF COUNT\r\n"
+            "         gpu devinit N [parse|run [trace]] | gpu vram N [test [MB]]\r\n");
     return -1;
 }

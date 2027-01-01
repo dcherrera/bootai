@@ -28,7 +28,8 @@ CFLAGS += -DBA_NET_FAULT_DROP_TX=$(NET_FAULT_DROP_TX)
 endif
 
 # drivers/nvk80: the K80 driver, self-contained; efi/nvk80_efi.c is BootAI's side of it
-NVK80_SRC = $(addprefix drivers/nvk80/, nv_pci.c nv_chip.c nv_clk.c nv_rom.c nv_map.c nv_cmd.c nv_falcon.c nv_fal_cmd.c nv_ring.c)
+NVK80_SRC = $(addprefix drivers/nvk80/, nv_pci.c nv_chip.c nv_clk.c nv_rom.c nv_map.c nv_cmd.c nv_falcon.c nv_fal_cmd.c nv_ring.c \
+            nv_vbios.c nv_init.c nv_devinit.c nv_pgob.c nv_grctx.c nv_vram.c)
 
 # Phase 1: EFI layer only (console + input + memory)
 EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_tcp_api.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c efi/ba_ap.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c \
@@ -82,7 +83,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-check-relocs nvk80-fuc test-nvk80-fuc test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-gpu
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-check-relocs nvk80-fuc nvk80-nvinit test-nvk80-fuc test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-gpu
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -340,6 +341,9 @@ nvk80-fuc: $(NVK80_FUC)
 # drivers/nvk80 (K80 Phase 0 probe) against a fake board: bridges, two GK210 dies, PROM
 NVK80_TEST_SRC = drivers/nvk80/tests/test_nv.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c $(NVK80_SRC)
 NVK80_FAL_TEST_SRC = drivers/nvk80/tests/test_falcon.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c $(NVK80_SRC)
+NVK80_DEVINIT_TEST_SRC = drivers/nvk80/tests/test_devinit.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c $(NVK80_SRC)
+# the init-script interpreter alone (pure: no platform), and the host tool that runs it over a VBIOS file
+NVK80_INIT_SRC = drivers/nvk80/nv_init.c drivers/nvk80/nv_vbios.c
 # No GOT use and no absolute addresses in the driver objects: BootAI applies no relocations
 # (efi/reloc.c), so a GOT slot or a pointer stored in data holds a link-time address. Hidden
 # visibility (nv_internal.h) keeps every access RIP-relative; gcc can still turn a switch into a
@@ -352,12 +356,23 @@ check-nvk80-got: $(NVK80_SRC:.c=.o)
 	echo "check-nvk80-got: no GOT or absolute relocations"
 
 test-nvk80: $(NVK80_TEST_SRC) $(wildcard drivers/nvk80/*.h) drivers/nvk80/tests/fake_nv.h $(NVK80_FUC) \
+            drivers/nvk80/tests/test_devinit.c drivers/nvk80/tests/test_init.c \
             drivers/nvk80/tests/test_falcon.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_falcon.h
 	mkdir -p build/test
 	cc -std=c11 -Wall -Wextra -Werror -O1 -Ibuild/nvk80/fuc -o build/test/test_nvk80 $(NVK80_TEST_SRC)
 	./build/test/test_nvk80
 	cc -std=c11 -Wall -Wextra -Werror -O1 -Ibuild/nvk80/fuc -o build/test/test_nvk80_falcon $(NVK80_FAL_TEST_SRC)
 	./build/test/test_nvk80_falcon
+	cc -std=c11 -Wall -Wextra -Werror -O1 -Ibuild/nvk80/fuc -o build/test/test_nvk80_devinit $(NVK80_DEVINIT_TEST_SRC)
+	./build/test/test_nvk80_devinit
+	cc -std=c11 -Wall -Wextra -Werror -O1 -o build/test/test_nvk80_init drivers/nvk80/tests/test_init.c $(NVK80_INIT_SRC)
+	./build/test/test_nvk80_init
+
+# nvinit VBIOS.rom: run a VBIOS's devinit scripts against a register file (nothing touches hardware)
+build/nvk80/nvinit: drivers/nvk80/tools/nvinit.c $(NVK80_INIT_SRC) drivers/nvk80/nv_rom.c drivers/nvk80/nv_init.h
+	mkdir -p build/nvk80
+	cc -std=c11 -Wall -Wextra -Werror -O1 -o $@ drivers/nvk80/tools/nvinit.c $(NVK80_INIT_SRC) drivers/nvk80/nv_rom.c
+nvk80-nvinit: build/nvk80/nvinit
 
 
 # Byte-compare with nouveau's generated arrays (their first line is an SPDX tag). Then flip one

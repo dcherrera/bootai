@@ -34,12 +34,18 @@ typedef struct {
     int         behaviour;        /* FAKE_FAL_* */
     int         corrupt_word;     /* >= 0: this IMEM word of GPCCS corrupt_gpc is stored with bit 0 flipped */
     int         corrupt_gpc;
-    int         writes, refused;  /* MMIO writes seen; writes outside the engine */
+    int         writes;           /* MMIO writes seen */
     uint32_t    unk260;
     int         ring_up;          /* PRI ring started: GPC registers answer */
     int         ring_stuck;       /* the ring command never finishes */
     int         ring_busy;        /* reads of the command register left before it reads 0 */
     uint32_t    ring_cmd, ring_data, ring_decode, ring_60;
+    /* power gating (nv_pgob.c): PGRAPH's units time out (0xbadf1002) until the 16 power steps are
+     * written in order while PMC_ENABLE holds bit 27 and PGRAPH is in reset; the hub's init needs them */
+    int         powered;
+    int         pgob_step;
+    int         pgob_hold;
+    uint32_t    pgob_reg[5];      /* 0x020520..0x020530 as written */
     fake_falcon fecs, gpccs[FAKE_GPC];
 } fake_gr_t;
 

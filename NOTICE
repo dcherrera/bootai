@@ -18,6 +18,11 @@ subdev/bios/{image,pcir,npde,shadowrom}.c, engine/device/base.c and subdev/devin
 the MIT licence; the full text is in drivers/nvk80/nv_clk.c.
 drivers/nvk80/nv_falcon.c follows engine/gr/gf100.c (gf100_gr_init_ctxctl_int, gf100_gr_init_fw) for the
 falcon upload and start sequence.
+drivers/nvk80/nv_init.c is a port of subdev/bios/init.c (the init-script interpreter) and nv_vbios.c of
+subdev/bios/{base,bit,init,ramcfg,M0203}.c; nv_pgob.c ports subdev/pmu/gk110.c (gk110_pmu_pgob);
+nv_grctx.c holds the gk110 context register lists of engine/gr/ctxgk110.c (with those it shares from
+ctxgf100.c, ctxgf117.c, ctxgf119.c, ctxgk104.c) and ports gf100.c gf100_gr_init_csdata; those four carry
+the MIT notice. nv_vram.c reads the VRAM size as subdev/fb/ramgf100.c does.
 drivers/nvk80/fuc/ holds nouveau's engine/gr/fuc sources (FECS/GPCCS microcode) unchanged, each with
 its own MIT notice; drivers/nvk80/tests/ref/ holds nouveau's generated headers for the byte-compare.
 

@@ -190,6 +190,22 @@ void nv_cfg_wr32(int bus, int dev, int fn, int off, uint32_t v) {
     f->cfg[i] = v;
 }
 
+static uint32_t g_vram[(FAKE_VRAM_MB << 20) / 4];
+
+/* die 0's PRAMIN window: the VRAM word behind BAR0 offset off, 0 if off is not in it */
+static uint32_t *vram_word(int d, uint32_t off, uint64_t *at) {
+    if (d != 0 || !fake.vram_mb || off < 0x700000u || off >= 0x800000u) return 0;
+    const fake_die *x = &fake.die[0];
+    uint32_t base = 0;
+    for (int i = 0; i < x->nregs; i++) if (x->reg_off[i] == 0x001700u) base = x->reg_val[i];
+    uint64_t a = ((uint64_t)base << 16) + (off - 0x700000u);
+    if (fake.vram_alias) a %= fake.vram_alias;
+    static uint32_t none;
+    *at = a;
+    none = 0xFFFFFFFFu;
+    return a < ((uint64_t)fake.vram_mb << 20) ? &g_vram[a / 4] : &none;
+}
+
 uint32_t nv_phys_rd32(uint64_t addr) {
     fake.phys_reads++;
     for (int d = 0; d < fake.ndie; d++) {
@@ -206,6 +222,9 @@ uint32_t nv_phys_rd32(uint64_t addr) {
         }
         if (off >= NV_PBUS_PCI_CFG && off < NV_PBUS_PCI_CFG + 256)
             return f->cfg[(off - NV_PBUS_PCI_CFG) / 4];
+        uint64_t va;
+        uint32_t *w = vram_word(d, off, &va);
+        if (w) return *w ^ (va == fake.flip_addr ? fake.flip_mask : 0);
         uint32_t gv;
         if (d == 0 && fake_gr_rd(off, &gv)) return gv;
         for (int i = 0; i < x->nregs; i++)
@@ -222,6 +241,9 @@ void nv_phys_wr32(uint64_t addr, uint32_t v) {
         if (addr < x->base || addr >= x->base + 0x01000000u) continue;
         uint32_t off = (uint32_t)(addr - x->base);
         fake.phys_writes++;
+        uint64_t va;
+        uint32_t *w = vram_word(d, off, &va);
+        if (w) { *w = v; return; }
         if (d == 0 && fake_gr_wr(off, v)) return;
         fake_set_reg(d, off, v);
         return;
