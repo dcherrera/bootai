@@ -61,6 +61,8 @@ typedef struct {
     uint8_t  bar;            /* PciIo BAR index of the register window */
     uint8_t  bar_is_io;      /* 1 = I/O space, 0 = MMIO */
     uint32_t txcfg;          /* raw TxConfig at probe */
+    uint16_t lnkctl_before;  /* PCIe Link Control at probe, 0xFFFF = no PCIe capability */
+    uint16_t lnkctl_after;   /* after ASPM + clock PM were turned off */
     rtl8111_chip chip;       /* copy of the matched row */
     uint8_t  mac[6];
     int      rings_up;       /* 1 after rtl8111_rings_start() */
@@ -89,6 +91,8 @@ int rtl8111_chip_lookup(uint32_t txcfg, rtl8111_chip *out);
 
 /* Pick the register BAR from the three BAR dwords (config 0x10, 0x14, 0x18)
  * and the high dword at 0x1C. Sets *bar / *is_io. -1 if none usable. */
+/* Turn off PCIe ASPM L0s/L1 and clock PM on the NIC (re(4) does at attach); 0 = done */
+int rtl8111_aspm_off(EFI_PCI_IO_PROTOCOL *pci_io, uint16_t *before, uint16_t *after);
 int rtl8111_pick_bar(uint32_t bar0, uint32_t bar1, uint32_t bar2, uint32_t bar2_hi,
                      uint8_t *bar, uint8_t *is_io);
 

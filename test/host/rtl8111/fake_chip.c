@@ -261,6 +261,13 @@ void fake_init(fake_chip *c, uint16_t vendor, uint16_t device, uint32_t txcfg, c
     c->doorbell = c->gig ? RTL_TXPOLL_GIG : RTL_TXPOLL_CP;
     c->phy_busy_reads = 1;
     c->phy[1] = 0x7949;                                 /* BMSR: capabilities */
+    if (c->gig) {   /* PCIe: PM cap at 0x40, PCIe cap at 0x70, LnkCtl with ASPM L0s|L1 + clock PM on */
+        c->cfg[0x06] |= 0x10;
+        c->cfg[0x34] = 0x40;
+        c->cfg[0x40] = 0x01; c->cfg[0x41] = 0x70;
+        c->cfg[0x70] = 0x10; c->cfg[0x71] = 0x00;
+        put16(&c->cfg[0x80], 0x0143);
+    }
     if ((txcfg & RTL_TXCFG_HWREV_MASK) == RTL_HWREV_8168G)
         put32(&c->regs[RTL_MISC], RTL_MISC_RXDV_GATE | 0x00000401u);   /* gate on at power-up, other bits kept */
     if (!c->gig) put16(&c->regs[RTL_BMSR_8139], 0x782D); /* link up */

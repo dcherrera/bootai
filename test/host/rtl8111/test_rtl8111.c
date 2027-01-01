@@ -107,6 +107,28 @@ static void test_probe_qemu(void) {
     CHECK(strstr(fake_console(), "RTL8139C+ XID 748, MMIO bar 1") != NULL, "probe line XID 748");
 }
 
+/* PCIe ASPM L0s/L1 + clock PM off on the NIC, other Link Control bits kept; no capability list: untouched */
+static void test_aspm(void) {
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_8168);
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS, "8168 probes with a PCIe capability");
+    uint16_t v;
+    memcpy(&v, &chip_a.cfg[0x80], 2);
+    CHECK(v == 0x0040, "LnkCtl: ASPM and clock PM cleared, common clock kept");
+    CHECK(strstr(fake_console(), "PCIe ASPM off (LnkCtl 0x0143 -> 0x0040)") != NULL, "ASPM line");
+
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_8168);
+    chip_a.cfg[0x41] = 0x40;                    /* PM cap points at itself: a loop */
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS && strstr(fake_console(), "ASPM") == NULL,
+          "looping capability list ends, nothing written");
+    memcpy(&v, &chip_a.cfg[0x80], 2);
+    CHECK(v == 0x0143, "looping list: LnkCtl untouched");
+
+    fake_init(&chip_a, 0x10EC, 0x8139, TXCFG_QEMU, MAC_QEMU);
+    fake_set_bars(&chip_a, 0xC001, 0xFEBD1000, 0, 0);
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS && strstr(fake_console(), "ASPM") == NULL,
+          "no capability list (8139C+): no ASPM line");
+}
+
 static void test_probe_io_only(void) {
     fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_8168);
     fake_set_bars(&chip_a, 0xE001, 0, 0, 0);
@@ -157,6 +179,7 @@ int main(void) {
     test_pick_bar();
     test_probe_8168();
     test_probe_qemu();
+    test_aspm();
     test_probe_io_only();
     test_probe_refusals();
     test_probe_second_nic();
