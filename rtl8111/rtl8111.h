@@ -3,6 +3,7 @@
  *
  * Phase 0: PCI probe, chip ID, reset, MAC read
  * Phase 1: PHY + link, RX/TX descriptor rings, polled data path
+ * Phase 2: ns_* stack wrappers (DHCP, TCP, HTTP over this NIC)
  */
 
 #pragma once
@@ -25,6 +26,14 @@ int  rtl8111_send(const uint8_t *dst_mac, uint16_t ethertype,
                   const uint8_t *payload, int payload_len);
 uint32_t rtl8111_tx_ok_count(void);
 uint32_t rtl8111_tx_fail_count(void);
+
+/* Phase 2: wrappers for the ns_* stack (also declared in efi.h).
+ * direct_rx: 0 = frame, -1 = none (ns_* convention) */
+int  rtl8111_snp_is_installed(void);
+void rtl8111_snp_get_mac(uint8_t *mac);
+int  rtl8111_snp_direct_tx(const uint8_t *dst_mac, uint16_t ethertype,
+                           const uint8_t *payload, int len);
+int  rtl8111_snp_direct_rx(uint8_t *buf, int buf_size, int *frame_len);
 
 /* Phase 1: REPL commands */
 void rtl8111_poll_cmd(void);

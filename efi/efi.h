@@ -931,6 +931,13 @@ int  e1000e_snp_direct_tx(const uint8_t *dst_mac, uint16_t ethertype,
                            const uint8_t *payload, int len);
 int  e1000e_snp_direct_rx(uint8_t *buf, int buf_size, int *frame_len);
 
+/* rtl8111 (Realtek RTL8111/8168) direct data path, same pattern */
+int  rtl8111_snp_is_installed(void);
+void rtl8111_snp_get_mac(uint8_t *mac);
+int  rtl8111_snp_direct_tx(const uint8_t *dst_mac, uint16_t ethertype,
+                           const uint8_t *payload, int len);
+int  rtl8111_snp_direct_rx(uint8_t *buf, int buf_size, int *frame_len);
+
 /* Debug: RX frame type diagnostics (enable/disable + print summary) */
 void iwn_rx_set_debug(int on);
 void iwn_rx_print_debug(void);

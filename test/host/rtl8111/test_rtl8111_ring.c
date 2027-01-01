@@ -248,7 +248,29 @@ static void test_stop(void) {
     CHECK(rtl8111_rings_start() == 0 && g_rtl8111.rings_up && g_rtl8111.rx.cur == 0, "restart");
 }
 
+/* ---- ns_* wrappers ---- */
+
+static void test_stack_wrappers(void) {
+    CHECK(bring_up(1), "up");
+    CHECK(rtl8111_snp_is_installed(), "installed while the link is up");
+    uint8_t f[100], out[2048];
+    int len = 0;
+    CHECK(rtl8111_snp_direct_rx(out, sizeof(out), &len) == -1, "direct_rx: -1 = no frame");
+    make_frame(f, 100, 2);
+    fake_rx_inject(&chip, f, 100, 0, 1);
+    CHECK(rtl8111_snp_direct_rx(out, sizeof(out), &len) == 0 && len == 100, "direct_rx: 0 = frame");
+    uint8_t dst[6] = { 1, 2, 3, 4, 5, 6 };
+    CHECK(rtl8111_snp_direct_tx(dst, 0x0800, f, 50) == 0 && chip.tx_len[chip.n_tx - 1] == 64 &&
+          memcmp(chip.tx_frames[chip.n_tx - 1], dst, 6) == 0 &&
+          memcmp(chip.tx_frames[chip.n_tx - 1] + 6, MAC_A, 6) == 0 &&
+          chip.tx_frames[chip.n_tx - 1][12] == 0x08 && chip.tx_frames[chip.n_tx - 1][13] == 0x00,
+          "direct_tx builds dst, our MAC, ethertype");
+    chip.regs[RTL_PHYSTAT] = 0;
+    CHECK(!rtl8111_snp_is_installed(), "not installed with the link down");
+}
+
 void ring_tests(void) {
+    test_stack_wrappers();
     test_phy_sequence();
     test_phy_timeout_reported();
     test_link();

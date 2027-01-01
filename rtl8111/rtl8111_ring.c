@@ -98,15 +98,23 @@ int rtl8111_rings_start(void) {
     rtl_wr32(RTL_TXDESC_HI, (uint32_t)(d->tx.desc_dma.paddr >> 32));
     rtl_wr32(RTL_TXDESC_LO, (uint32_t)d->tx.desc_dma.paddr);
 
-    rtl_wr32(RTL_TXCFG, RTL_TXCFG_IFG_STD | RTL_TXCFG_DMA_UNLIM);
-    rtl_wr8(RTL_ETTHR, 16);
     /* own MAC + broadcast + all multicast (mDNS needs 224.0.0.251) */
-    rtl_wr32(RTL_RXCFG, RTL_RXCFG_FIFO_NONE | RTL_RXCFG_DMA_UNLIM | d->chip.rxcfg_extra |
-                        RTL_RXCFG_OWN | RTL_RXCFG_BCAST | RTL_RXCFG_MULTI);
-    rtl_wr32(RTL_MAR0, 0xFFFFFFFF);
-    rtl_wr32(RTL_MAR4, 0xFFFFFFFF);
+    uint32_t txcfg = RTL_TXCFG_IFG_STD | RTL_TXCFG_DMA_UNLIM;
+    uint32_t rxcfg = RTL_RXCFG_FIFO_NONE | RTL_RXCFG_DMA_UNLIM | d->chip.rxcfg_extra |
+                     RTL_RXCFG_OWN | RTL_RXCFG_BCAST | RTL_RXCFG_MULTI;
+    rtl_wr32(RTL_TXCFG, txcfg);
+    rtl_wr8(RTL_ETTHR, 16);
+    rtl_wr32(RTL_RXCFG, rxcfg);
 
     rtl_wr8(RTL_CMD, RTL_CMD_TX_EN | RTL_CMD_RX_EN);
+
+    /* Again with TX/RX on: some 8168 revisions only latch the configs and the
+     * receive filter once enabled (re(4) rewrites RXCFG here; Linux writes both
+     * only after enabling). Harmless where the first write held. */
+    rtl_wr32(RTL_TXCFG, txcfg);
+    rtl_wr32(RTL_RXCFG, rxcfg);
+    rtl_wr32(RTL_MAR0, 0xFFFFFFFF);
+    rtl_wr32(RTL_MAR4, 0xFFFFFFFF);
     rtl_wr16(RTL_RXMAXSIZE, RTL8111_BUF_SIZE);
     if (d->chip.gig)
         rtl_wr8(RTL_CFG1, rtl_rd8(RTL_CFG1) | RTL_CFG1_DRVLOAD);
@@ -260,4 +268,23 @@ int rtl8111_is_up(void) {
     if (!g_rtl8111_found || !g_rtl8111.rings_up)
         return 0;
     return rtl8111_link_check();
+}
+
+/* ---- Phase 2: ns_* stack wrappers (same names and conventions as e1000e) ---- */
+
+int rtl8111_snp_is_installed(void) {
+    return rtl8111_is_up();
+}
+
+void rtl8111_snp_get_mac(uint8_t *mac) {
+    rtl8111_get_mac(mac);
+}
+
+int rtl8111_snp_direct_tx(const uint8_t *dst_mac, uint16_t ethertype,
+                          const uint8_t *payload, int len) {
+    return rtl8111_send(dst_mac, ethertype, payload, len);
+}
+
+int rtl8111_snp_direct_rx(uint8_t *buf, int buf_size, int *frame_len) {
+    return rtl8111_rx_poll(buf, buf_size, frame_len) ? 0 : -1;
 }

@@ -33,10 +33,13 @@ void ns_init(EFI_SIMPLE_NETWORK_PROTOCOL *snp) {
     ns_memset(&g_ns, 0, sizeof(g_ns));
     g_ns.snp = snp;
 
-    /* Detect driver: e1000e preferred over IWN (wired > WiFi) */
+    /* Detect driver: wired before WiFi (e1000e > rtl8111 > IWN) */
     if (e1000e_snp_is_installed()) {
         g_ns.driver = NS_DRIVER_E1000E;
         e1000e_snp_get_mac(g_ns.mac);
+    } else if (rtl8111_snp_is_installed()) {
+        g_ns.driver = NS_DRIVER_RTL8111;
+        rtl8111_snp_get_mac(g_ns.mac);
     } else {
         g_ns.driver = NS_DRIVER_IWN;
         iwn_snp_get_mac(g_ns.mac);
@@ -74,6 +77,8 @@ void ns_raw_send(const uint8_t *dst_mac, uint16_t ethertype,
                  const uint8_t *payload, int len) {
     if (g_ns.driver == NS_DRIVER_E1000E)
         e1000e_snp_direct_tx(dst_mac, ethertype, payload, len);
+    else if (g_ns.driver == NS_DRIVER_RTL8111)
+        rtl8111_snp_direct_tx(dst_mac, ethertype, payload, len);
     else if (g_ns.driver == NS_DRIVER_IWN)
         iwn_snp_direct_tx(dst_mac, ethertype, payload, len);
 }
@@ -91,6 +96,8 @@ void ns_poll(void) {
 
     if (g_ns.driver == NS_DRIVER_E1000E)
         ret = e1000e_snp_direct_rx(frame, (int)sizeof(frame), &frame_len);
+    else if (g_ns.driver == NS_DRIVER_RTL8111)
+        ret = rtl8111_snp_direct_rx(frame, (int)sizeof(frame), &frame_len);
     else if (g_ns.driver == NS_DRIVER_IWN)
         ret = iwn_snp_direct_rx(frame, (int)sizeof(frame), &frame_len);
     else

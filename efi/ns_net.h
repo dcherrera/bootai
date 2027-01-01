@@ -15,6 +15,7 @@
 #define NS_DRIVER_NONE   0
 #define NS_DRIVER_IWN    1
 #define NS_DRIVER_E1000E 2
+#define NS_DRIVER_RTL8111 3
 
 /* ---- Network state ---- */
 
