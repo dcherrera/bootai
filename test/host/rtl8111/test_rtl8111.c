@@ -2,20 +2,20 @@
  * test_rtl8111.c — host tests for the rtl8111 driver against fake_chip
  *
  *   make test-rtl8111
+ *
+ * Phase 0 cases here (chip table, BAR pick, probe); rings in test_rtl8111_ring.c.
  */
 
 #include "fake_chip.h"
+#include "test_check.h"
 
 #include <stdio.h>
 #include <string.h>
 
-static int failures;
-static int checks;
+int failures;
+int checks;
 
-#define CHECK(cond, what) do { \
-    checks++; \
-    if (!(cond)) { failures++; printf("  FAIL %s:%d %s\n", __func__, __LINE__, what); } \
-} while (0)
+void ring_tests(void);   /* test_rtl8111_ring.c */
 
 static const uint8_t MAC_8168[6] = { 0x02, 0x00, 0x5e, 0x10, 0x20, 0x30 };
 static const uint8_t MAC_QEMU[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
@@ -153,6 +153,7 @@ int main(void) {
     test_probe_io_only();
     test_probe_refusals();
     test_probe_second_nic();
+    ring_tests();
     printf("rtl8111 host tests: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

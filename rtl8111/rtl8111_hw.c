@@ -3,6 +3,7 @@
  *
  * Phase 0: PCI probe (skips a NIC a firmware driver already owns), register
  * BAR pick, reset before bus mastering, chip ID from TxConfig, MAC read.
+ * Phase 1: PHY access (PHYAR), PHY wake + autonegotiation, link state.
  *
  * Reference: OpenBSD sys/dev/ic/re.c (init order, per-chip flags).
  * Drives the 8168E-VL (PCIe gigabit, the tested target) and the 8139C+ (QEMU rtl8139).
@@ -83,7 +84,7 @@ void rtl_wr32(uint32_t reg, uint32_t val) { rtl_access(1, EfiPciIoWidthUint32, r
 
 extern void print_hex8(uint8_t val);
 
-static void print_dec_rtl(UINTN val) {
+void rtl_print_dec(UINTN val) {
     char buf[21];
     int i = 20;
     buf[i] = '\0';
@@ -94,7 +95,7 @@ static void print_dec_rtl(UINTN val) {
     efi_print_ascii(&buf[i]);
 }
 
-static void print_hex_n(uint32_t val, int digits) {
+void rtl_print_hex(uint32_t val, int digits) {
     char buf[9];
     for (int i = digits - 1; i >= 0; i--) {
         int n = val & 0xF;
@@ -105,7 +106,7 @@ static void print_hex_n(uint32_t val, int digits) {
     efi_print_ascii(buf);
 }
 
-static void print_mac_rtl(const uint8_t *mac) {
+void rtl_print_mac(const uint8_t *mac) {
     for (int i = 0; i < 6; i++) {
         if (i > 0) efi_print_ascii(":");
         print_hex8(mac[i]);
@@ -154,20 +155,105 @@ static int rtl8111_owned_by_driver(EFI_HANDLE h) {
     return owned;
 }
 
+/* ---- PHY access (8168: PHYAR at 0x60) ---- */
+
+int rtl8111_phy_read(uint32_t reg, uint16_t *val) {
+    rtl_wr32(RTL_PHYAR, reg << RTL_PHYAR_REG_SHIFT);
+    for (int i = 0; i < 1000; i++) {
+        uint32_t v = rtl_rd32(RTL_PHYAR);
+        if (v & RTL_PHYAR_FLAG) {        /* read: flag set = data ready */
+            gBS->Stall(20);
+            *val = (uint16_t)(v & RTL_PHYAR_DATA_MASK);
+            return 0;
+        }
+        gBS->Stall(25);
+    }
+    return -1;
+}
+
+int rtl8111_phy_write(uint32_t reg, uint16_t val) {
+    rtl_wr32(RTL_PHYAR, RTL_PHYAR_FLAG | (reg << RTL_PHYAR_REG_SHIFT) | val);
+    for (int i = 0; i < 1000; i++) {
+        if (!(rtl_rd32(RTL_PHYAR) & RTL_PHYAR_FLAG)) {  /* write: flag clear = done */
+            gBS->Stall(20);
+            return 0;
+        }
+        gBS->Stall(25);
+    }
+    return -1;
+}
+
+/* Wake the PHY, reset it, advertise 10/100/1000 + pause, restart autoneg */
+void rtl8111_phy_start(void) {
+    if (!g_rtl8111.chip.gig) {
+        rtl_wr16(RTL_BMCR_8139, BMCR_AUTOEN | BMCR_RESTART_AN);
+        return;
+    }
+    int bad = 0;
+    bad |= rtl8111_phy_write(MII_PAGE_SEL, 0);
+    bad |= rtl8111_phy_write(MII_RTL_PWR, 0);
+    bad |= rtl8111_phy_write(MII_BMCR, BMCR_RESET);
+    uint16_t bmcr = BMCR_RESET;
+    for (int i = 0; i < 100 && (bmcr & BMCR_RESET); i++) {
+        gBS->Stall(1000);
+        if (rtl8111_phy_read(MII_BMCR, &bmcr) != 0) { bad = -1; break; }
+    }
+    if (bmcr & BMCR_RESET) bad = -1;
+    bad |= rtl8111_phy_write(MII_ANAR, ANAR_CSMA | ANAR_10_HD | ANAR_10_FD | ANAR_100_HD |
+                                        ANAR_100_FD | ANAR_PAUSE | ANAR_PAUSE_ASYM);
+    bad |= rtl8111_phy_write(MII_GTCR, GTCR_1000_HD | GTCR_1000_FD);
+    bad |= rtl8111_phy_write(MII_BMCR, BMCR_AUTOEN | BMCR_RESTART_AN);
+    if (bad)
+        efi_print_ascii("  rtl8111: PHY access timed out\r\n");
+}
+
+int rtl8111_link_check(void) {
+    rtl8111_dev *d = &g_rtl8111;
+    if (d->chip.gig) {
+        uint8_t st = rtl_rd8(RTL_PHYSTAT);
+        d->link_up = (st & RTL_PHYSTAT_LINK) != 0;
+        d->link_speed = (st & RTL_PHYSTAT_1000) ? 1000 : (st & RTL_PHYSTAT_100) ? 100 : 10;
+        d->link_fdx = (st & RTL_PHYSTAT_FDX) != 0;
+    } else {
+        uint16_t bmsr = rtl_rd16(RTL_BMSR_8139);
+        uint16_t bmcr = rtl_rd16(RTL_BMCR_8139);
+        d->link_up = (bmsr & BMSR_LINK) != 0;
+        d->link_speed = (rtl_rd8(RTL_MSR_8139) & RTL_MSR_SPEED10) ? 10 : 100;
+        d->link_fdx = (bmcr & BMCR_FDX) != 0;
+    }
+    if (!d->link_up) d->link_speed = 0;
+    return d->link_up;
+}
+
+static void rtl8111_wait_link(void) {
+    efi_print_ascii("  rtl8111: waiting for link");
+    for (int i = 0; i < 50; i++) {
+        if (rtl8111_link_check()) {
+            efi_print_ascii(" UP ");
+            rtl_print_dec(g_rtl8111.link_speed);
+            efi_print_ascii(g_rtl8111.link_fdx ? " Mbps full-duplex\r\n" : " Mbps half-duplex\r\n");
+            return;
+        }
+        gBS->Stall(100000);
+        efi_print_ascii(".");
+    }
+    efi_print_ascii(" NO LINK (no cable?)\r\n");
+}
+
 /* ---- Probe ---- */
 
 #define RTL_PCI_ATTR_IO          0x0100
 #define RTL_PCI_ATTR_MEMORY      0x0200
 #define RTL_PCI_ATTR_BUS_MASTER  0x0400
 
-static void print_loc(EFI_PCI_IO_PROTOCOL *pci_io) {
+void rtl_print_loc(EFI_PCI_IO_PROTOCOL *pci_io) {
     UINTN seg = 0, bus = 0, dev = 0, func = 0;
     pci_io->GetLocation(pci_io, &seg, &bus, &dev, &func);
-    print_dec_rtl(bus);
+    rtl_print_dec(bus);
     efi_print_ascii(":");
-    print_dec_rtl(dev);
+    rtl_print_dec(dev);
     efi_print_ascii(".");
-    print_dec_rtl(func);
+    rtl_print_dec(func);
 }
 
 /* Bring up one matched NIC. EFI_SUCCESS = usable. */
@@ -202,7 +288,7 @@ static EFI_STATUS rtl8111_attach(EFI_PCI_IO_PROTOCOL *pci_io, uint16_t device_id
     d->txcfg = rtl_rd32(RTL_TXCFG);
     if (rtl8111_chip_lookup(d->txcfg, &d->chip) != 0) {
         efi_print_ascii("  rtl8111: unsupported chip, TxConfig 0x");
-        print_hex_n(d->txcfg, 8);
+        rtl_print_hex(d->txcfg, 8);
         efi_print_ascii("\r\n");
         return EFI_UNSUPPORTED;
     }
@@ -215,7 +301,7 @@ static EFI_STATUS rtl8111_attach(EFI_PCI_IO_PROTOCOL *pci_io, uint16_t device_id
     }
     if (zero || ones) {
         efi_print_ascii("  rtl8111: invalid MAC ");
-        print_mac_rtl(d->mac);
+        rtl_print_mac(d->mac);
         efi_print_ascii("\r\n");
         return EFI_DEVICE_ERROR;
     }
@@ -250,9 +336,9 @@ EFI_STATUS rtl8111_probe(void) {
             continue;
 
         efi_print_ascii("  rtl8111: [10ec:");
-        print_hex_n(device, 4);
+        rtl_print_hex(device, 4);
         efi_print_ascii("] at ");
-        print_loc(pci_io);
+        rtl_print_loc(pci_io);
 
         if (rtl8111_owned_by_driver(handles[i])) {
             efi_print_ascii(" owned by a firmware driver, skipped\r\n");
@@ -268,19 +354,26 @@ EFI_STATUS rtl8111_probe(void) {
         efi_print_ascii("  rtl8111: ");
         efi_print_ascii(g_rtl8111.chip.name);
         efi_print_ascii(" XID ");
-        print_hex_n((g_rtl8111.txcfg >> 20) & 0xFCF, 3);
+        rtl_print_hex((g_rtl8111.txcfg >> 20) & 0xFCF, 3);
         efi_print_ascii(g_rtl8111.bar_is_io ? ", I/O bar " : ", MMIO bar ");
-        print_dec_rtl(g_rtl8111.bar);
+        rtl_print_dec(g_rtl8111.bar);
         efi_print_ascii("\r\n  rtl8111: MAC ");
-        print_mac_rtl(g_rtl8111.mac);
+        rtl_print_mac(g_rtl8111.mac);
         efi_print_ascii("\r\n  rtl8111: reset OK\r\n");
+
+        rtl8111_phy_start();
+        if (rtl8111_rings_start() != 0) {
+            efi_print_ascii("  rtl8111: ring allocation failed\r\n");
+        } else {
+            efi_print_ascii("  rtl8111: RX/TX rings ready (64+64 descs, 2048B bufs)\r\n");
+            rtl8111_wait_link();
+        }
     }
 
     gBS->FreePool(handles);
     return g_rtl8111_found ? EFI_SUCCESS : result;
 }
 
-/* ---- Status ---- */
 
 int rtl8111_is_found(void) {
     return g_rtl8111_found;
@@ -289,19 +382,4 @@ int rtl8111_is_found(void) {
 void rtl8111_get_mac(uint8_t *mac) {
     for (int i = 0; i < 6; i++)
         mac[i] = g_rtl8111.mac[i];
-}
-
-void rtl8111_status_cmd(void) {
-    if (!g_rtl8111_found) {
-        if (rtl8111_probe() != EFI_SUCCESS)
-            efi_print_ascii("  rtl8111: no Realtek Ethernet found\r\n");
-        return;
-    }
-    efi_print_ascii("  rtl8111: ");
-    efi_print_ascii(g_rtl8111.chip.name);
-    efi_print_ascii(" at ");
-    print_loc(g_rtl8111.pci_io);
-    efi_print_ascii(", MAC ");
-    print_mac_rtl(g_rtl8111.mac);
-    efi_print_ascii("\r\n");
 }

@@ -1088,6 +1088,25 @@ int ba_exec_cmd(const char *line) {
         return 0;
     }
 
+    /* rtl8111 poll — live frame capture (interactive — blocked from API) */
+    if (str_eq(line, "rtl8111 poll")) {
+        if (g_api_context) return -2;
+        rtl8111_poll_cmd();
+        return 0;
+    }
+
+    /* rtl8111 arp — send gratuitous ARP broadcast */
+    if (str_eq(line, "rtl8111 arp")) {
+        rtl8111_arp_cmd();
+        return 0;
+    }
+
+    /* rtl8111 dump — registers, PHY, rings, counters */
+    if (str_eq(line, "rtl8111 dump")) {
+        rtl8111_dump_cmd();
+        return 0;
+    }
+
     /* rtl8111 — Realtek Ethernet status (probes if not found yet) */
     if (str_eq(line, "rtl8111")) {
         rtl8111_status_cmd();
@@ -1566,8 +1585,8 @@ static void command_repl(void) {
     efi_print_ascii("  Commands: chat, models, load <name>, serve [port],\r\n");
     efi_print_ascii("            ls [path], cat <file>, fetch <url>,\r\n");
     efi_print_ascii("            wifi [scan|connect|disconnect|save], mdns, iwn, netinfo,\r\n");
-    efi_print_ascii("            e1000e [poll|arp], rtl8111, netdiag, meminfo, memmap, mpinfo, tensor,\r\n");
-    efi_print_ascii("            install, hdinfo, diskscan, bootfix, reboot, exit\r\n");
+    efi_print_ascii("            e1000e [poll|arp], rtl8111 [poll|arp|dump], netdiag, meminfo,\r\n");
+    efi_print_ascii("            memmap, mpinfo, tensor, install, hdinfo, diskscan, bootfix, reboot, exit\r\n");
     efi_print_ascii("\r\n");
 
     for (;;) {

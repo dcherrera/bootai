@@ -31,6 +31,8 @@ void print_hex8(uint8_t v) {
     efi_print_ascii(b);
 }
 
+EFI_STATUS efi_read_key(EFI_INPUT_KEY *key) { (void)key; return EFI_SUCCESS; }
+
 void fake_console_clear(void) { console_len = 0; console[0] = '\0'; }
 const char *fake_console(void) { return console; }
 
@@ -50,7 +52,96 @@ int fake_event_index(const fake_chip *c, int ev) {
 
 static int width_bytes(EFI_PCI_IO_PROTOCOL_WIDTH w) { return 1 << (int)w; }
 
+static uint32_t get32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static void put32(uint8_t *p, uint32_t v);
+
+/* ---- PHYAR: write op (flag set) or read op (flag clear); flag flips later ---- */
+
+static void phyar_write(fake_chip *c, uint32_t v) {
+    uint32_t reg = (v >> 16) & 0x1F;
+    if (v & RTL_PHYAR_FLAG) {
+        uint16_t val = (uint16_t)v;
+        if (c->n_phy_log < 64) {
+            c->phy_log[c->n_phy_log][0] = (uint16_t)reg;
+            c->phy_log[c->n_phy_log][1] = val;
+            c->n_phy_log++;
+        }
+        c->phy[reg] = val;
+        if (reg == 0 && (val & BMCR_RESET)) c->bmcr_reset_reads = 2;
+    }
+    c->phy_pending = c->phy_busy_reads;
+}
+
+static uint32_t phyar_read(fake_chip *c) {
+    uint32_t v = get32(&c->regs[RTL_PHYAR]);
+    if (c->phy_busy_reads < 0) return v;           /* never completes */
+    if (c->phy_pending > 0) { c->phy_pending--; return v; }
+    uint32_t reg = (v >> 16) & 0x1F;
+    if (v & RTL_PHYAR_FLAG) {
+        v &= ~RTL_PHYAR_FLAG;                        /* write done */
+    } else {
+        if (reg == 0 && (c->phy[0] & BMCR_RESET) && --c->bmcr_reset_reads <= 0)
+            c->phy[0] &= (uint16_t)~BMCR_RESET;
+        v = RTL_PHYAR_FLAG | (reg << 16) | c->phy[reg];  /* read data ready */
+    }
+    put32(&c->regs[RTL_PHYAR], v);
+    return v;
+}
+
+/* ---- DMA ---- */
+
+static void *dma_ptr(uint32_t lo, uint32_t hi) {
+    return (void *)(uintptr_t)(((uint64_t)hi << 32) | lo);
+}
+
+rtl_desc *fake_rx_ring(fake_chip *c) {
+    return dma_ptr(get32(&c->regs[RTL_RXDESC_LO]), get32(&c->regs[RTL_RXDESC_HI]));
+}
+
+rtl_desc *fake_tx_ring(fake_chip *c) {
+    return dma_ptr(get32(&c->regs[RTL_TXDESC_LO]), get32(&c->regs[RTL_TXDESC_HI]));
+}
+
+int fake_rx_inject(fake_chip *c, const uint8_t *frame, int len, uint32_t stat_8139, int sofeof) {
+    if (!(c->regs[RTL_CMD] & RTL_CMD_RX_EN) || (get32(&c->regs[RTL_RXCFG]) & RTL_RXCFG_ACCEPT_MASK) == 0)
+        return -1;
+    rtl_desc *d = &fake_rx_ring(c)[c->rx_idx];
+    uint32_t st = d->cmdstat;
+    if (!(st & RTL_DESC_OWN)) { c->rx_missed++; return -1; }
+    uint32_t buflen = st & RTL_RXD_BUFLEN_MASK;
+    int total = len + 4;
+    if ((uint32_t)total > buflen) total = (int)buflen;
+    uint8_t *buf = dma_ptr(d->addr_lo, d->addr_hi);
+    memcpy(buf, frame, (size_t)(total < len ? total : len));
+    if (total > len) memset(buf + len, 0xC5, (size_t)(total - len));   /* CRC bytes */
+    uint32_t out = (st & RTL_DESC_EOR) | (uint32_t)total;
+    if (sofeof) out |= RTL_DESC_SOF | RTL_DESC_EOF;
+    out |= c->gig ? (stat_8139 << 1) : stat_8139;
+    d->cmdstat = out;                                   /* OWN cleared */
+    c->rx_idx = (st & RTL_DESC_EOR) ? 0 : c->rx_idx + 1;
+    return 0;
+}
+
+void fake_tx_run(fake_chip *c) {
+    if (c->tx_paused || !(c->regs[RTL_CMD] & RTL_CMD_TX_EN)) return;
+    rtl_desc *ring = fake_tx_ring(c);
+    for (int n = 0; n < 1024; n++) {
+        rtl_desc *d = &ring[c->tx_idx];
+        uint32_t st = d->cmdstat;
+        if (!(st & RTL_DESC_OWN)) break;
+        int len = (int)(st & RTL_TXD_LEN_MASK);
+        if (c->n_tx < 160 && len <= 2048) {
+            memcpy(c->tx_frames[c->n_tx], dma_ptr(d->addr_lo, d->addr_hi), (size_t)len);
+            c->tx_len[c->n_tx] = len;
+            c->n_tx++;
+        }
+        d->cmdstat = st & ~RTL_DESC_OWN;
+        c->tx_idx = (st & RTL_DESC_EOR) ? 0 : c->tx_idx + 1;
+    }
+}
+
 static void reg_read(fake_chip *c, uint64_t off, int n, void *buf) {
+    if (off == RTL_PHYAR && n == 4) { uint32_t v = phyar_read(c); memcpy(buf, &v, 4); return; }
     if (off == RTL_CMD && n == 1 && (c->regs[RTL_CMD] & RTL_CMD_RESET) && c->reset_reads >= 0) {
         if (c->reset_reads == 0) c->regs[RTL_CMD] &= (uint8_t)~RTL_CMD_RESET;
         else c->reset_reads--;
@@ -60,6 +151,17 @@ static void reg_read(fake_chip *c, uint64_t off, int n, void *buf) {
 
 static void reg_write(fake_chip *c, uint64_t off, int n, const void *buf) {
     memcpy(&c->regs[off], buf, (size_t)n);
+    if (off == RTL_PHYAR && n == 4) phyar_write(c, get32(&c->regs[RTL_PHYAR]));
+    if (off == RTL_RXDESC_LO) c->rx_idx = 0;
+    if (off == RTL_TXDESC_LO) c->tx_idx = 0;
+    if (off == c->doorbell && n == 1 && (c->regs[off] & RTL_TXPOLL_NPQ)) {
+        c->kicks++;
+        c->regs[off] = 0;
+        if (c->tx_ignore_kicks > 0) c->tx_ignore_kicks--;
+        else fake_tx_run(c);
+    }
+    if (off == RTL_CMD && (c->regs[RTL_CMD] & RTL_CMD_STOPREQ))
+        put32(&c->regs[RTL_TXCFG], get32(&c->regs[RTL_TXCFG]) | RTL_TXCFG_QUEUE_EMPTY);
     if (off == RTL_CMD && (c->regs[RTL_CMD] & RTL_CMD_RESET)) log_event(c, EV_RESET_WRITTEN);
     if (off == RTL_IMR) log_event(c, EV_IMR_WRITTEN);
 }
@@ -144,6 +246,11 @@ void fake_init(fake_chip *c, uint16_t vendor, uint16_t device, uint32_t txcfg, c
     put16(&c->regs[RTL_IMR], 0x003F);   /* left on by a boot ROM */
     c->reset_reads = 3;
     c->bar_used = -1;
+    c->gig = (device == 0x8168);
+    c->doorbell = c->gig ? RTL_TXPOLL_GIG : RTL_TXPOLL_CP;
+    c->phy_busy_reads = 1;
+    c->phy[1] = 0x7949;                                 /* BMSR: capabilities */
+    if (!c->gig) put16(&c->regs[RTL_BMSR_8139], 0x782D); /* link up */
     /* typical 8168 BARs: I/O at 0x10, 64-bit MMIO at 0x18 */
     fake_set_bars(c, 0x0000E001, 0, 0xF7C00004, 0);
 }
@@ -183,6 +290,21 @@ static EFI_STATUS EFIAPI bs_handle_protocol(EFI_HANDLE h, EFI_GUID *proto, void 
 }
 
 static EFI_STATUS EFIAPI bs_free_pool(void *p) { free(p); return EFI_SUCCESS; }
+
+static EFI_STATUS EFIAPI bs_allocate_pages(int type, EFI_MEMORY_TYPE mt, UINTN pages, uint64_t *mem) {
+    (void)type; (void)mt;
+    void *p = aligned_alloc(4096, pages * 4096);
+    if (!p) return EFI_DEVICE_ERROR;
+    memset(p, 0x5A, pages * 4096);                      /* driver must clear it */
+    *mem = (uint64_t)(uintptr_t)p;
+    return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI bs_free_pages(uint64_t mem, UINTN pages) {
+    (void)pages;
+    free((void *)(uintptr_t)mem);
+    return EFI_SUCCESS;
+}
 static EFI_STATUS EFIAPI bs_stall(UINTN us) { (void)us; return EFI_SUCCESS; }
 
 typedef struct { EFI_HANDLE agent, controller; uint32_t attrs, count; } open_info;
@@ -204,5 +326,7 @@ __attribute__((constructor)) static void fake_bs_setup(void) {
     fake_bs.HandleProtocol = bs_handle_protocol;
     fake_bs.FreePool = bs_free_pool;
     fake_bs.Stall = bs_stall;
+    fake_bs.AllocatePages = bs_allocate_pages;
+    fake_bs.FreePages = bs_free_pages;
     fake_bs.OpenProtocolInformation = (void *)bs_open_protocol_information;
 }
