@@ -14,6 +14,7 @@ static ns_tcp_conn g_fetch_conn;
 #define FETCH_IDLE_US   15000000   /* 15 s with no byte: give up */
 #define FETCH_POLL_US   20
 #define FETCH_REPORT    (64ull << 20)
+#define PUMP_FRAMES     256        /* pump(0): at most this many frames (~370 KB), then return */
 
 static uint64_t rdtsc64(void) {
     uint32_t lo, hi;
@@ -22,7 +23,7 @@ static uint64_t rdtsc64(void) {
 }
 
 /* TSC ticks per ms, measured once against a 10 ms Stall */
-static uint64_t tsc_per_ms(void) {
+uint64_t ba_tsc_per_ms(void) {
     static uint64_t per_ms;
     if (!per_ms) {
         uint64_t t0 = rdtsc64();
@@ -63,12 +64,14 @@ static int poll_once(void) {
     return 0;
 }
 
-int ba_http_fetch(const char *url, void **out, uint64_t *out_size) {
+/* Connect, send the GET, read the head, allocate the body buffer and point the sink at it */
+int ba_http_stream_open(const char *url, ba_http_stream *st) {
     uint8_t ip[4];
     uint16_t port;
     char path[512];
-    *out = 0;
-    *out_size = 0;
+    st->buf = 0;
+    st->size = 0;
+    st->pages = 0;
 
     if (ba_http_parse_url(url, ip, &port, path, (int)sizeof(path)) != 0)
         return BA_FETCH_ERR_URL;
@@ -136,25 +139,62 @@ int ba_http_fetch(const char *url, void **out, uint64_t *out_size) {
     c->rx_len = 0;
     ns_tcp_set_sink(c, buf, cl, have);
 
-    uint64_t per_ms = tsc_per_ms();
-    uint64_t t0 = rdtsc64();
-    uint64_t next_report = FETCH_REPORT;
-    idle = 0;
-    while (c->sink_len < cl) {
-        if (c->rx_fin || c->state == NS_TCP_CLOSED) break;
-        if (poll_once()) idle = 0;
-        else if ((idle += FETCH_POLL_US) > FETCH_IDLE_US) break;
-        if (c->sink_len >= next_report) {
+    st->buf = buf;
+    st->size = cl;
+    st->pages = pages;
+    st->failed = 0;
+    st->ms = 0;
+    st->per_ms = ba_tsc_per_ms();
+    st->t0 = rdtsc64();
+    st->next_report = FETCH_REPORT;
+    return BA_FETCH_OK;
+}
+
+uint64_t ba_http_stream_have(const ba_http_stream *st) {
+    (void)st;
+    return g_fetch_conn.sink_len;
+}
+
+/* Poll until want bytes are in (want 0: only what is waiting now). 1 if they are. */
+int ba_http_stream_pump(ba_http_stream *st, uint64_t want) {
+    ns_tcp_conn *c = &g_fetch_conn;
+    if (want > st->size) want = st->size;
+    uint64_t idle = 0;
+    int frames = 0;
+    for (;;) {
+        if (c->sink_len >= st->next_report && st->next_report < st->size) {
             efi_print_ascii("  fetch: ");
             print_u64(c->sink_len >> 20);
             efi_print_ascii(" / ");
-            print_u64(cl >> 20);
+            print_u64(st->size >> 20);
             efi_print_ascii(" MB\r\n");
-            next_report += FETCH_REPORT;
+            st->next_report += FETCH_REPORT;
         }
+        if (c->sink_len >= st->size && !st->ms) st->ms = (rdtsc64() - st->t0) / st->per_ms;
+        if (c->sink_len >= want && want) return 1;
+        if (st->failed || c->sink_len >= st->size) return c->sink_len >= want;
+        if (c->rx_fin || c->state == NS_TCP_CLOSED) { st->failed = 1; continue; }
+        int before = ns_poll_rx_count();
+        ns_poll();
+        if (ns_poll_rx_count() != before) {
+            idle = 0;
+            if (!want && ++frames >= PUMP_FRAMES) return 1;   /* leave the core to the caller */
+            continue;
+        }
+        if (!want) return 1;                 /* nothing waiting: back to the caller */
+        gBS->Stall(FETCH_POLL_US);
+        if ((idle += FETCH_POLL_US) > FETCH_IDLE_US) st->failed = 1;
     }
-    uint64_t got = c->sink_len;
-    uint64_t ms = (rdtsc64() - t0) / per_ms;
+}
+
+/* Whole body in (or failed): close, report, hand the buffer over */
+int ba_http_stream_finish(ba_http_stream *st, void **out, uint64_t *out_size) {
+    ns_tcp_conn *c = &g_fetch_conn;
+    *out = 0;
+    *out_size = 0;
+    ba_http_stream_pump(st, st->size);
+    uint64_t got = c->sink_len, cl = st->size;
+    uint64_t ms = st->ms ? st->ms : (rdtsc64() - st->t0) / st->per_ms;
     c->sink = 0;
     ns_tcp_close(c);
 
@@ -164,7 +204,8 @@ int ba_http_fetch(const char *url, void **out, uint64_t *out_size) {
         efi_print_ascii(" of ");
         print_u64(cl);
         efi_print_ascii(" bytes\r\n");
-        gBS->FreePages(addr, pages);
+        gBS->FreePages((uint64_t)(UINTN)st->buf, st->pages);
+        st->buf = 0;
         return BA_FETCH_ERR_SHORT;
     }
 
@@ -180,7 +221,17 @@ int ba_http_fetch(const char *url, void **out, uint64_t *out_size) {
     }
     efi_print_ascii("\r\n");
 
-    *out = buf;
+    *out = st->buf;
     *out_size = cl;
+    st->buf = 0;
     return BA_FETCH_OK;
+}
+
+int ba_http_fetch(const char *url, void **out, uint64_t *out_size) {
+    ba_http_stream st;
+    *out = 0;
+    *out_size = 0;
+    int rc = ba_http_stream_open(url, &st);
+    if (rc != BA_FETCH_OK) return rc;
+    return ba_http_stream_finish(&st, out, out_size);
 }

@@ -23,7 +23,7 @@ typedef struct __attribute__((packed)) {
     char     magic[4];     /* "BTAI" */
     uint32_t version;      /* 1 */
     uint32_t arch;         /* 0=qwen3, 1=qwen2, 2=llama, 3=rwkvx */
-    uint32_t quant;        /* 0=f32, 1=f16, 2=q8, 3=q4 */
+    uint32_t quant;        /* 0=f32, 1=f16, 2=q8, 3=q4, 4=bf16 */
     uint32_t n_layers;
     uint32_t n_embd;
     uint32_t n_heads;
@@ -46,6 +46,20 @@ static float* f16_array_to_f32(const uint16_t *src, int count) {
     for (int i = 0; i < count; i++)
         dst[i] = f16_to_f32(src[i]);
     return dst;
+}
+
+/* Same for a BF16 array (quant 4: .btw built from BF16 safetensors, exact) */
+static float* bf16_array_to_f32(const uint16_t *src, int count) {
+    float *dst = (float *)uefi_malloc((size_t)count * sizeof(float));
+    if (!dst) return 0;
+    for (int i = 0; i < count; i++)
+        dst[i] = bf16_to_f32(src[i]);
+    return dst;
+}
+
+/* 16-bit weights of a quant 1 (f16) or quant 4 (bf16) .btw to F32 */
+static float* half_array_to_f32(const uint16_t *src, int count, int quant) {
+    return quant == 4 ? bf16_array_to_f32(src, count) : f16_array_to_f32(src, count);
 }
 
 /* Quantize F16 matrix [rows × cols] to Q8 (per-row symmetric).
@@ -288,7 +302,7 @@ ba_model* ba_model_load_buffer(void *data, uint64_t file_size) {
             lw->down_proj_q8.scales = (float *)advance(&cursor, c * sizeof(float));
         }
     } else {
-        /* ---- F16 path: existing code, convert to F32 after cursor walk ---- */
+        /* ---- F16 / BF16 path: convert to F32 after cursor walk ---- */
         typedef struct {
             uint16_t *q, *k, *v, *o, *gate, *up, *down;
         } raw_f16_ptrs;
@@ -325,13 +339,13 @@ ba_model* ba_model_load_buffer(void *data, uint64_t file_size) {
         /* Convert F16 projections to F32 after cursor walk */
         for (int i = 0; i < cfg->n_layers; i++) {
             ba_layer_weights *lw = &m->layers[i];
-            lw->q_proj    = f16_array_to_f32(raw_layers[i].q,    q_dim * c);
-            lw->k_proj    = f16_array_to_f32(raw_layers[i].k,    kv_dim * c);
-            lw->v_proj    = f16_array_to_f32(raw_layers[i].v,    kv_dim * c);
-            lw->o_proj    = f16_array_to_f32(raw_layers[i].o,    c * q_dim);
-            lw->gate_proj = f16_array_to_f32(raw_layers[i].gate, ffn * c);
-            lw->up_proj   = f16_array_to_f32(raw_layers[i].up,   ffn * c);
-            lw->down_proj = f16_array_to_f32(raw_layers[i].down, c * ffn);
+            lw->q_proj    = half_array_to_f32(raw_layers[i].q,    q_dim * c, m->quant);
+            lw->k_proj    = half_array_to_f32(raw_layers[i].k,    kv_dim * c, m->quant);
+            lw->v_proj    = half_array_to_f32(raw_layers[i].v,    kv_dim * c, m->quant);
+            lw->o_proj    = half_array_to_f32(raw_layers[i].o,    c * q_dim, m->quant);
+            lw->gate_proj = half_array_to_f32(raw_layers[i].gate, ffn * c, m->quant);
+            lw->up_proj   = half_array_to_f32(raw_layers[i].up,   ffn * c, m->quant);
+            lw->down_proj = half_array_to_f32(raw_layers[i].down, c * ffn, m->quant);
         }
 
         uefi_free(raw_layers);
@@ -353,12 +367,12 @@ ba_model* ba_model_load_buffer(void *data, uint64_t file_size) {
 
     /* ---- Convert embed + lm_head from F16 to F32 (both paths) ---- */
 
-    m->embed = f16_array_to_f32(raw_embed, vocab * c);
+    m->embed = half_array_to_f32(raw_embed, vocab * c, m->quant);
 
     if (m->shared_embed_lmhead) {
         m->lm_head = m->embed;
     } else {
-        m->lm_head = f16_array_to_f32(raw_lm_head, vocab * c);
+        m->lm_head = half_array_to_f32(raw_lm_head, vocab * c, m->quant);
     }
 
     /* Initialize KV cache — use 2048 max context for Qwen3-0.6B */

@@ -1,0 +1,80 @@
+/*
+ * ingot_decode.c — ba_ingot_decode: Ingot's stream decoder into one memory buffer. Tensors are
+ * placed at their offset as soon as they are decoded (write_at) and read back from the buffer
+ * when a later tensor needs them (read_back), so Ingot holds little beyond the buffer itself.
+ */
+
+#include <string.h>
+
+#include "ingot_decode.h"
+#include "ingot/container/ingot_stream.h"
+#include "ingot/core/ingot_error.h"
+
+typedef struct {
+    uint8_t *out;
+    uint64_t cap;
+    ba_ingot_progress_fn progress;
+    void *progress_ctx;
+} dec_ctx;
+
+static int in_range(const dec_ctx *d, uint64_t at, size_t n) {
+    return at <= d->cap && n <= d->cap - at;
+}
+
+static int write_at(void *ctx, uint64_t at, const void *buf, size_t n) {
+    dec_ctx *d = ctx;
+    if (!in_range(d, at, n)) return -INGOT_EFORMAT;
+    memcpy(d->out + at, buf, n);
+    return 0;
+}
+
+static int read_back(void *ctx, uint64_t at, void *buf, size_t n) {
+    dec_ctx *d = ctx;
+    if (!in_range(d, at, n)) return -INGOT_EFORMAT;
+    memcpy(buf, d->out + at, n);
+    return 0;
+}
+
+/* With write_at set, the write callback only observes the output in order */
+static int observe(void *ctx, const void *buf, size_t n) {
+    (void)ctx;
+    (void)buf;
+    (void)n;
+    return 0;
+}
+
+static void progress(void *ctx, uint64_t done, uint64_t total) {
+    dec_ctx *d = ctx;
+    if (d->progress) d->progress(d->progress_ctx, done, total);
+}
+
+int ba_ingot_decode(ba_ingot_read_fn read, void *read_ctx, ba_ingot_progress_fn prog,
+                    void *progress_ctx, uint8_t *out, uint64_t cap, ba_ingot_result *res) {
+    ingot_input *in = 0;
+    int rc = ingot_input_open_callback(read, read_ctx, &in);
+    if (rc) return rc;
+    dec_ctx d = { out, cap, prog, progress_ctx };
+    ingot_stream_options opt = { 0 };
+    opt.threads = 1;
+    opt.progress = progress;
+    opt.progress_ctx = &d;
+    opt.read_back = read_back;
+    opt.read_back_ctx = &d;
+    opt.write_at = write_at;
+    opt.write_at_ctx = &d;
+    ingot_stream_result r;
+    memset(&r, 0, sizeof(r));
+    rc = ingot_stream_decode(in, observe, &d, &opt, &r);
+    ingot_input_close(in);
+    if (!rc && r.source_bytes != cap) rc = -INGOT_EFORMAT;
+    if (!rc && res) {
+        res->size = r.source_bytes;
+        memcpy(res->sha256, r.sha256, 32);
+        res->held_peak = r.held_peak;
+    }
+    return rc;
+}
+
+const char *ba_ingot_strerror(int rc) {
+    return ingot_error_name(rc < 0 ? -rc : rc);
+}
