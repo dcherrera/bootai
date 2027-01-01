@@ -814,6 +814,9 @@ extern EFI_SYSTEM_TABLE *gST;
 extern EFI_BOOT_SERVICES *gBS;
 extern EFI_HANDLE gImageHandle;
 
+/* Relocations efi/reloc.c applied before efi_main ran */
+extern unsigned ba_reloc_count;
+
 /* Console */
 void efi_print(const CHAR16 *str);
 void efi_print_ascii(const char *str);

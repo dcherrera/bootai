@@ -377,9 +377,10 @@ EFI_SIMPLE_NETWORK_PROTOCOL *iwn_snp_get_protocol(void) {
 }
 
 /* ---- Direct data path for custom network stack ----
- * Bypasses the SNP protocol function pointer table, which hangs on
- * Dell E6510 firmware (likely a PIC/relocation issue with EFIAPI
- * indirect calls). The custom ns_* stack calls these instead. */
+ * Bypasses the SNP protocol function pointer table, which hung on
+ * Dell E6510 firmware: -O3 loaded half its entries from a constant pool
+ * of absolute addresses BootAI did not relocate then (efi/reloc.c does
+ * now). The custom ns_* stack calls these instead. */
 
 void iwn_snp_get_mac(uint8_t *mac) {
     iwn_memcpy(mac, g_iwn.mac_addr, 6);
