@@ -12,3 +12,9 @@ firmware left it unassigned, chip id, straps, POST state, clocks, VBIOS. It writ
 
 In BootAI the host side is `efi/nvk80_efi.c` and the commands are `gpu ...` over SSH or the REPL.
 Parts are ported from nouveau (MIT); see BootAI's NOTICE.
+
+Phase 1 (context-switch microcode): `fuc/` holds nouveau's FECS/GPCCS sources, `tools/fucasm*` is our
+falcon assembler (C, no envytools). No NVIDIA firmware is used.
+
+    make nvk80-fuc         assemble fuc/ into build/nvk80/fuc/*.fuc3.h
+    make test-nvk80-fuc    byte-identical to nouveau's generated headers
