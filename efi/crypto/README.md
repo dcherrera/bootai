@@ -25,7 +25,7 @@ ML-KEM-768 (FIPS 203) for the `mlkem768x25519-sha256` key exchange in `ssh/ba_ss
 - **Version:** v2.1.0 (tag commit `4d69d6b0358e678e3a694ea1bb8404a41770f68e`)
 - **Licence:** Apache-2.0 OR ISC OR MIT (`mlkem/LICENSE`, the upstream file with all three texts). See `NOTICE`.
 - **What is here:** upstream `mlkem/` without `src/native/`, `src/fips202/native/`, `mlkem_native_asm.S` and
-  `README.md`: portable C only (no AVX2 or other assembly backends; bank-3's Pentium 2117U has no AVX).
+  `README.md`: portable C only (no AVX2 or other assembly backends; BootAI runs on CPUs without AVX).
   `mlkem/SHA256SUMS` lists every file (`cd efi/crypto/mlkem && shasum -a 256 -c SHA256SUMS`).
 - **Build:** `ba_mlkem.c` is the one compilation unit (it includes `mlkem/mlkem_native.c`); `ba_mlkem_config.h`
   is BootAI's configuration (ML-KEM-768, namespace `ba_mlkem_`, derandomized API only, BootAI's memcpy/memset);

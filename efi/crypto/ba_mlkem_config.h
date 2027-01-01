@@ -1,7 +1,7 @@
 /*
  * ba_mlkem_config.h — BootAI's build configuration for the vendored mlkem-native (efi/crypto/mlkem/).
  *
- * ML-KEM-768 only, portable C (no native/assembly backends: bank-3 has no AVX), derandomized API
+ * ML-KEM-768 only, portable C (no native/assembly backends: BootAI runs on CPUs without AVX), derandomized API
  * only (the SSH core passes bytes from its own DRBG, so mlkem-native needs no randombytes()).
  * memcpy/memset come from BootAI's efi/ba_mem.c (libc on the host tests). Keep mlkem-native's
  * default constant-time value barrier (inline asm) and zeroization.
