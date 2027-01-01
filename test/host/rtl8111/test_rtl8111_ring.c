@@ -12,10 +12,13 @@ static fake_chip chip;
 
 static const uint8_t MAC_A[6] = { 0x02, 0x00, 0x5e, 0x10, 0x20, 0x30 };
 
-/* Probe one fake chip: 8168 (gig) or 8139C+ */
-static int bring_up(int gig) {
+/* Probe one fake chip: 8168 (gig; E-VL unless txcfg says otherwise) or 8139C+ */
+static uint32_t misc_preset;   /* nonzero: MISC value a gig chip starts with */
+
+static int bring_up_rev(int gig, uint32_t txcfg) {
     if (gig) {
-        fake_init(&chip, 0x10EC, 0x8168, 0x2F900700u, MAC_A);
+        fake_init(&chip, 0x10EC, 0x8168, txcfg ? txcfg : 0x2F900700u, MAC_A);
+        if (misc_preset) memcpy(&chip.regs[RTL_MISC], &misc_preset, 4);
         chip.regs[RTL_PHYSTAT] = RTL_PHYSTAT_LINK | RTL_PHYSTAT_FDX | RTL_PHYSTAT_1000;
     } else {
         fake_init(&chip, 0x10EC, 0x8139, 0x74800000u, MAC_A);
@@ -27,6 +30,8 @@ static int bring_up(int gig) {
     memset(&g_rtl8111, 0, sizeof(g_rtl8111));
     return rtl8111_probe() == EFI_SUCCESS && g_rtl8111.rings_up;
 }
+
+static int bring_up(int gig) { return bring_up_rev(gig, 0); }
 
 static void make_frame(uint8_t *f, int len, uint8_t seed) {
     for (int i = 0; i < len; i++) f[i] = (uint8_t)(seed + i * 7);
@@ -183,6 +188,23 @@ static void test_rx_off(void) {
     CHECK(rtl8111_transmit(out, 60) == -1, "transmit before start");
 }
 
+/* 8168G: early-off v2, RX DMA gate opened (other MISC bits kept), frames flow; E-VL's MISC untouched */
+static void test_8168g(void) {
+    CHECK(bring_up_rev(1, 0x4F000F80u), "8168G up");
+    CHECK(strstr(fake_console(), "RTL8168G/8111G XID 4c0, MMIO bar 2") != NULL, "8168G probe line XID 4c0");
+    uint32_t rxcfg = rd32(&chip, RTL_RXCFG);
+    CHECK((rxcfg & 0x1800) == RTL_RXCFG_EARLYOFFV2, "8168G early-off v2 only (bit 13 is FIFO_NONE)");
+    CHECK(rd32(&chip, RTL_MISC) == 0x00000401u, "8168G RXDV gate cleared, other MISC bits kept");
+    uint8_t f[100], out[2048];
+    int len = 0;
+    make_frame(f, 100, 9);
+    CHECK(fake_rx_inject(&chip, f, 100, 0, 1) == 0 && rtl8111_rx_poll(out, sizeof(out), &len) == 1 &&
+          len == 100, "8168G frame received");
+    misc_preset = RTL_MISC_RXDV_GATE;
+    CHECK(bring_up(1) && rd32(&chip, RTL_MISC) == RTL_MISC_RXDV_GATE, "E-VL: MISC never written");
+    misc_preset = 0;
+}
+
 /* ---- TX ---- */
 
 static void test_tx_wrap(int gig) {
@@ -330,6 +352,7 @@ void ring_tests(void) {
     test_rx_drops(1);
     test_rx_drops(0);
     test_rx_off();
+    test_8168g();
     test_tx_wrap(1);
     test_tx_wrap(0);
     test_tx_full_and_pad();

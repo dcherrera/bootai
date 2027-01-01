@@ -939,6 +939,9 @@ void rtl8111_snp_get_mac(uint8_t *mac);
 int  rtl8111_snp_direct_tx(const uint8_t *dst_mac, uint16_t ethertype,
                            const uint8_t *payload, int len);
 int  rtl8111_snp_direct_rx(uint8_t *buf, int buf_size, int *frame_len);
+int  rtl8111_is_found(void);    /* the driver owns a Realtek NIC (link or not) */
+void rtl8111_wait_link(void);   /* poll the link up to 5 s, printing the result */
+void rtl8111_status_cmd(void);
 
 /* Debug: RX frame type diagnostics (enable/disable + print summary) */
 void iwn_rx_set_debug(int on);
