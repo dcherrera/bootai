@@ -94,7 +94,8 @@ else
     out_has "no NVIDIA GPU found" && ok "vbios: none" || fail "vbios: $(cat "$K/out.txt")"
     S gpu clocks 0
     out_has "no such die" && ok "clocks 0: no such die" || fail "clocks: $(cat "$K/out.txt")"
-    for c in "falcon 0 probe" "falcon 0 ctxctl" "ring 0 start" "gr 0 on" "wr 0 0x200 0"; do
+    for c in "falcon 0 probe" "falcon 0 ctxctl" "ring 0 start" "gr 0 on" "wr 0 0x200 0" \
+             "devinit 0" "devinit 0 parse" "devinit 0 run" "gr 0 pgob" "vram 0" "vram 0 test 1"; do
         S gpu $c
         out_has "no such die" && ok "$c: no such die" || fail "$c: $(cat "$K/out.txt")"
     done

@@ -23,6 +23,14 @@ static const nv_gpu *board(int ngpc) {
     return &g_nv.gpu[0];
 }
 
+/* a board after devinit and the power-gate override: what ctxctl needs */
+static const nv_gpu *powered_board(int ngpc) {
+    const nv_gpu *g = board(ngpc);
+    nv_pgob_result pr;
+    nv_gr_pgob(g, &pr);
+    return g;
+}
+
 static void test_write_policy(void) {
     const nv_gpu *g = board(2);
     int w = fake.phys_writes;
@@ -125,7 +133,7 @@ static void test_probe(void) {
 }
 
 static void test_ctxctl(void) {
-    const nv_gpu *g = board(2);
+    const nv_gpu *g = powered_board(2);
     nv_ctxctl_result r;
     nv_fw gpc;
     nv_fw_gpccs(&gpc);
@@ -135,7 +143,19 @@ static void test_ctxctl(void) {
     CHECK(fake_gr.unk260 == 1, "0x260 back to 1");
     CHECK(fake_gr.fecs.starts == 1 && fake_gr.gpccs[0].starts == 0, "the host starts FECS only");
 
-    board(2);
+    /* the register lists, as gf100_gr_init_csdata packs them: runs of <= 32 registers 4 apart */
+    nv_fw hub;
+    nv_fw_fecs(&hub);
+    uint32_t t = hub.data[1] / 4;        /* the hub list's old tail: the lists start there */
+    CHECK(fake_gr.fecs.dmem[t] == ((1u << 26) | 0x400204u), "0x400204 x2: one word, count - 1 in [31:26]");
+    CHECK(fake_gr.fecs.dmem[t + 1] == ((16u << 26) | 0x404004u), "0x404004..0x404044: 17 in a row, one run");
+    CHECK(fake_gr.fecs.dmem[1] > hub.data[1] && fake_gr.fecs.dmem[0] == hub.data[0], "hub tail moved, head kept");
+    uint32_t gt = gpc.data[3] / 4;
+    CHECK(fake_gr.gpccs[1].dmem[gt] == (0x418380u - 0x418000u), "GPC lists are offsets from 0x418000");
+    CHECK(fake_gr.gpccs[1].dmem[1] > gpc.data[1] && fake_gr.gpccs[1].dmem[2] > fake_gr.gpccs[1].dmem[1] &&
+          fake_gr.gpccs[1].dmem[3] > fake_gr.gpccs[1].dmem[2], "GPC, TPC, PPC lists one after another");
+
+    powered_board(2);
     fake_gr.behaviour = FAKE_FAL_HANG_INIT;
     fake.stalled_us = 0;
     CHECK(nv_ctxctl_run(g, 50000, &r) == -1 && r.stage == NV_CTX_INIT && r.trace == 4, "a hung init times out with its trace");
@@ -152,11 +172,13 @@ static void test_ctxctl(void) {
     CHECK(nv_ctxctl_run(g, 50000, &r) == -1 && r.stage == NV_CTX_FIT, "no GPCs: refused");
 
     board(2);
+    CHECK(nv_ctxctl_run(g, 50000, &r) == -1 && r.stage == NV_CTX_INIT && r.trace == 0x9,
+          "power-gated: strand init waits (trace 0x9), as on the die");
+
+    powered_board(2);
     fake_out_clear();
     nv_cmd("falcon 0 ctxctl");
     CHECK(fake_out_has("INIT DONE") && fake_out_has("read back identical"), "gpu falcon ctxctl reports init done");
-    nv_fw hub;
-    nv_fw_fecs(&hub);
     char want[16];
     snprintf(want, sizeof(want), "%08x", hub.code[1]);
     fake_out_clear();
@@ -165,6 +187,23 @@ static void test_ctxctl(void) {
     fake_out_clear();
     nv_cmd("falcon 0");
     CHECK(fake_out_has("PGRAPH on") && fake_out_has("2 GPC") && fake_out_has("GPCCS1"), "status lists the falcons");
+}
+
+static void test_pgob(void) {
+    const nv_gpu *g = board(2);
+    nv_gr_reset(g);
+    CHECK(nv_rd32(g, 0x400100) == 0xBADF1002u && nv_rd32(g, 0x405800) == 0xBADF1002u,
+          "before: PGRAPH's units time out");
+    nv_pgob_result pr;
+    CHECK(nv_gr_pgob(g, &pr) == 0 && pr.failed_step < 0, "pgob: every step acknowledged");
+    CHECK(fake_gr.powered && nv_rd32(g, 0x400100) == 0, "after: the units answer");
+    CHECK((pr.pmc & NV_PMC_ENABLE_GR) && !(pr.pmc & NV_PMC_ENABLE_PGOB), "PGRAPH back on, bit 27 released");
+    CHECK(pr.last[15] == 0x7ffffffcu, "each step's register read back");
+    CHECK(nv_gr_reset(g) == 0 && nv_rd32(g, 0x404000) == 0, "a PGRAPH reset keeps the power on");
+    board(2);
+    fake_out_clear();
+    nv_cmd("gr 0 pgob");
+    CHECK(fake_out_has("pgob: done") && fake_out_has("400100=00000000"), "gpu gr N pgob reports");
 }
 
 static void test_ring(void) {
@@ -199,6 +238,7 @@ int main(void) {
     test_reset();
     test_upload();
     test_probe();
+    test_pgob();
     test_ctxctl();
     test_ring();
     printf("nv falcon tests: %d checks, %d failed\n", checks, failures);

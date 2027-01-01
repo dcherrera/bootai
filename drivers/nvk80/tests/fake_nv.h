@@ -10,6 +10,7 @@
 
 #define FAKE_FNS  16
 #define FAKE_REGS 128
+#define FAKE_VRAM_MB 8
 
 typedef struct {
     int      used;
@@ -50,6 +51,11 @@ typedef struct {
     uint64_t stalled_us;
     int      ghost_bus;       /* if set: every device number on this bus answers as device 0 */
     int      ghost_reads;     /* config reads that reached a device number != 0 on ghost_bus */
+    /* die 0's VRAM behind PRAMIN (0x1700 + BAR0 0x700000), FAKE_VRAM_MB at most; 0 = none */
+    uint32_t vram_mb;
+    uint64_t vram_alias;      /* addresses wrap at this many bytes (a wrong size); 0 = no */
+    uint64_t flip_addr;       /* a word that reads back with flip_mask flipped */
+    uint32_t flip_mask;
     char     out[256 * 1024];
     size_t   out_len;
 } fake_world;

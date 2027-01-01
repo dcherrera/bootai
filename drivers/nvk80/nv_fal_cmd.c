@@ -99,6 +99,16 @@ static void put_status(const nv_gpu *g) {
         nv_puts(" ROP");
     }
     nv_puts("\r\n");
+    /* PGRAPH's own units (not the falcons): a PRI error here is what stops ctxctl init */
+    static const uint32_t UNIT[] = { 0x400100, 0x400500, 0x404000, 0x405800, 0x418000 };
+    nv_puts("    units");
+    for (uint32_t i = 0; i < sizeof(UNIT) / sizeof(UNIT[0]); i++) {
+        nv_puts(" ");
+        nv_put_hex(UNIT[i], 6);
+        nv_puts("=");
+        nv_put_hex(nv_rd32(g, UNIT[i]), 8);
+    }
+    nv_puts("\r\n");
     put_falcon(g, NV_FECS);
     int n = nv_gr_gpcs(g);
     for (int i = 0; i < n; i++) {
@@ -107,6 +117,19 @@ static void put_status(const nv_gpu *g) {
         nv_put_hex(nv_rd32(g, NV_GPCCS(i) + 0x608), 8);
         nv_puts("\r\n");
     }
+}
+
+static void put_pgob(const nv_pgob_result *r, int rc) {
+    nv_puts("  pgob: ");
+    nv_puts(rc == -1 ? "a write was refused or did not answer" : rc == -2 ? "a power step timed out" : "done");
+    nv_puts(", PMC_ENABLE ");
+    nv_put_hex(r->pmc, 8);
+    nv_puts("\r\n    steps");
+    for (int i = 0; i < NV_PGOB_STEPS; i++) {
+        nv_puts(" ");
+        nv_put_hex(r->last[i], 8);
+    }
+    nv_puts("\r\n");
 }
 
 void nv_cmd_gr(int die, const char *op) {
@@ -121,6 +144,12 @@ void nv_cmd_gr(int die, const char *op) {
     if (op[0] == 'o' && op[1] == 'n') rc = nv_wr32(g, NV_PMC_ENABLE, pmc | NV_PMC_ENABLE_GR);
     else if (op[0] == 'o') rc = nv_wr32(g, NV_PMC_ENABLE, pmc & ~NV_PMC_ENABLE_GR);
     else if (op[0] == 'r') rc = nv_gr_reset(g);
+    else if (op[0] == 'p') {
+        nv_pgob_result pr;
+        rc = nv_gr_pgob(g, &pr);
+        put_pgob(&pr, rc);
+        if (rc == -2) rc = 0;
+    }
     if (rc != 0) nv_puts("  gpu: the write did not take\r\n");
     put_status(g);
 }
@@ -201,6 +230,7 @@ static void cmd_ctxctl(const nv_gpu *g) {
         nv_put_hex(r.where & 0xFFFFu, 4);
         nv_puts("\r\n");
         break;
+    case NV_CTX_LISTS: nv_puts("    FAIL: register lists: a DMEM write was refused or did not answer\r\n"); break;
     case NV_CTX_START: nv_puts("    FAIL: start write refused\r\n"); break;
     default:
         nv_puts("    IMEM + DMEM of every falcon read back identical; FECS started\r\n    ");

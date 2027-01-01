@@ -39,6 +39,17 @@ static int holds(const fake_falcon *f, const nv_fw *fw) {
     return memcmp(f->imem, fw->code, fw->ncode * 4) == 0;
 }
 
+/* The host's register lists (gf100_gr_init_csdata): appended at the list's old end, the tail
+ * pointer (DMEM word tail_word; the words before it are list pointers too) moved past them, the rest
+ * of the data as uploaded. Without them the real init never finishes (mmctx_size walks all DMEM). */
+static int lists_loaded(const fake_falcon *f, const nv_fw *fw, uint32_t tail_word) {
+    uint32_t old_tail = fw->data[tail_word];
+    if (f->dmem[tail_word] <= old_tail) return 0;
+    for (uint32_t i = tail_word + 1; i < fw->ndata && i * 4 < old_tail; i++)
+        if (f->dmem[i] != fw->data[i]) return 0;
+    return 1;
+}
+
 /* CPUCTL start: act out the contract of what is loaded */
 static void fal_start(fake_falcon *f, int is_fecs) {
     nv_fw probe, hub, gpc;
@@ -54,12 +65,13 @@ static void fal_start(fake_falcon *f, int is_fecs) {
         f->cpuctl |= NV_FAL_CPUCTL_HALTED;
         return;
     }
-    if (!is_fecs || !holds(f, &hub) || memcmp(f->dmem, hub.data, hub.ndata * 4) != 0) return;
+    if (!is_fecs || !holds(f, &hub) || !lists_loaded(f, &hub, 1)) return;
+    if (!fake_gr.powered) { f->scratch[7] = 0x9; return; }   /* strand init waits, as on the die */
     f->scratch[7] = 0x4;                /* trace: a T_ bit, as the hub sets while it works */
     if (fake_gr.behaviour == FAKE_FAL_HANG_INIT) return;
     for (int i = 0; i < fake_gr.ngpc; i++)
         if (!holds(&fake_gr.gpccs[i], &gpc) ||
-            memcmp(fake_gr.gpccs[i].dmem, gpc.data, gpc.ndata * 4) != 0)
+            !lists_loaded(&fake_gr.gpccs[i], &gpc, 3))
             return;
     f->scratch[1] = 0x2a000;            /* context size */
     f->scratch[0] |= 0x80000000u;
@@ -159,7 +171,34 @@ static int ring_wr(uint32_t off, uint32_t v) {
     return 0;
 }
 
+/* nouveau's gk110_pmu_pgob steps, as the fake expects them */
+static const uint32_t PGOB_WANT[16][2] = {
+    { 0x020520, 0xfffffffc }, { 0x020524, 0xfffffffe }, { 0x020524, 0xfffffffc },
+    { 0x020524, 0xfffffff8 }, { 0x020524, 0xffffffe0 }, { 0x020530, 0xfffffffe },
+    { 0x02052c, 0xfffffffa }, { 0x02052c, 0xfffffff0 }, { 0x02052c, 0xffffffc0 },
+    { 0x02052c, 0xffffff00 }, { 0x02052c, 0xfffffc00 }, { 0x02052c, 0xfffcfc00 },
+    { 0x02052c, 0xfff0fc00 }, { 0x02052c, 0xff80fc00 }, { 0x020528, 0xfffffffe },
+    { 0x020528, 0xfffffffc },
+};
+
+static int pgob_wr(uint32_t off, uint32_t v) {
+    if (off < 0x020520 || off > 0x020530) return 0;
+    fake_gr.pgob_reg[(off - 0x020520) / 4] = v;
+    int i = fake_gr.pgob_step;
+    if (fake_gr.pgob_hold && !fake_gr.on && i < 16 && PGOB_WANT[i][0] == off && PGOB_WANT[i][1] == v) {
+        if (++fake_gr.pgob_step == 16) fake_gr.powered = 1;
+    } else {
+        fake_gr.pgob_step = 0;
+    }
+    return 1;
+}
+
 int fake_gr_rd(uint32_t off, uint32_t *v) {
+    if (off >= 0x020520 && off <= 0x020530) {   /* the switch acknowledges at once: bit 31 clear */
+        *v = fake_gr.pgob_reg[(off - 0x020520) / 4] & 0x7FFFFFFFu;
+        return 1;
+    }
+    if (off >= 0x400000 && off < 0x406000 && !fake_gr.powered) { *v = 0xBADF1002u; return 1; }
     if (ring_rd(off, v)) return 1;
     if (off == NV_PMC_UNK260) { *v = fake_gr.unk260; return 1; }
     if (off >= NV_FECS && off < NV_FECS + 0x1000u) {
@@ -182,7 +221,9 @@ int fake_gr_rd(uint32_t off, uint32_t *v) {
 
 int fake_gr_wr(uint32_t off, uint32_t v) {
     fake_gr.writes++;
+    if (pgob_wr(off, v)) return 1;
     if (off == NV_PMC_ENABLE) {
+        fake_gr.pgob_hold = (v & NV_PMC_ENABLE_PGOB) != 0;
         int on = (v & NV_PMC_ENABLE_GR) != 0;
         if (fake_gr.on && !on) {
             fake_gr.resets++;
@@ -207,6 +248,5 @@ int fake_gr_wr(uint32_t off, uint32_t v) {
         if (fake_gr.on && fake_gr.ring_up && i < fake_gr.ngpc) fal_wr(&fake_gr.gpccs[i], off & 0xFFFu, v, 0, i);
         return 1;
     }
-    fake_gr.refused++;
-    return 1;
+    return 0;   /* not PGRAPH: fake_nv keeps it as a plain register */
 }

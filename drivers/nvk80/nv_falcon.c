@@ -202,6 +202,8 @@ int nv_ctxctl_run(const nv_gpu *g, uint32_t timeout_us, nv_ctxctl_result *r) {
             r->bad_falcon = NV_GPCCS(i);
             return -1;
         }
+    r->stage = NV_CTX_LISTS;
+    if (nv_ctxctl_lists(g, r->gpcs) != 0) return -1;
     r->stage = NV_CTX_START;
     if (nv_fal_start(g, NV_FECS) != 0) return -1;
     r->stage = NV_CTX_INIT;

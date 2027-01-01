@@ -11,6 +11,8 @@
  *
  * Phase 1 adds GPU register writes, only where nv_wr_allowed says: PMC_ENABLE (the graphics
  * engine on/off), 0x260 and the graphics engine's falcons (FECS, GPCCS).
+ * Phase 2 adds the power-gate steps (nv_pgob.c) and PRAMIN (nv_vram.c) to nv_wr_allowed, and devinit
+ * (nv_devinit.c), whose writes go where the die's VBIOS says (nv_devinit_wr_ok).
  */
 
 #pragma once
@@ -223,8 +225,8 @@ typedef struct {
     uint32_t key, nonce, mbox0, mbox1, cpuctl, where;
 } nv_probe_result;
 
-enum { NV_CTX_RESET, NV_CTX_FIT, NV_CTX_UPLOAD, NV_CTX_VERIFY, NV_CTX_START, NV_CTX_INIT,
-       NV_CTX_OK };
+enum { NV_CTX_RESET, NV_CTX_FIT, NV_CTX_UPLOAD, NV_CTX_VERIFY, NV_CTX_LISTS, NV_CTX_START,
+       NV_CTX_INIT, NV_CTX_OK };
 typedef struct {
     int      stage, gpcs;
     uint32_t bad_falcon, where;        /* NV_CTX_FIT/VERIFY: which falcon, first bad word */
@@ -262,6 +264,54 @@ typedef struct {
 void nv_ring_read(const nv_gpu *g, nv_ringinfo *ri);
 int  nv_ring_start(const nv_gpu *g);   /* 0 ok, -1 write refused, -2 the command never finished */
 void nv_cmd_ring(int die, int start);
+
+
+/* ---- context-switch register lists (nv_grctx.c, nouveau's gk110 grctx packs) ---- */
+
+typedef struct { uint32_t addr, count, pitch, data; } nv_gr_init;
+enum { NV_GRCTX_HUB, NV_GRCTX_GPC_0, NV_GRCTX_GPC_1, NV_GRCTX_TPC, NV_GRCTX_PPC };
+int nv_grctx_list(int which, const nv_gr_init **list, uint32_t *n);   /* 0 ok */
+/* append list `which` to falcon's DMEM list at DMEM[starstar] (register offsets from base) */
+int nv_fal_csdata(const nv_gpu *g, uint32_t falcon, int which, uint32_t starstar, uint32_t base);
+int nv_ctxctl_lists(const nv_gpu *g, int gpcs);   /* hub list into FECS, GPC/TPC/PPC into each GPCCS */
+
+/* ---- power-gate override (nv_pgob.c, nouveau pmu/gk110.c gk110_pmu_pgob) ---- */
+
+#define NV_PMC_ENABLE_PGOB 0x08000000u   /* PMC_ENABLE bit 27, held while the islands switch */
+#define NV_PGOB_PMU_78C    0x10a78c
+#define NV_PGOB_6B4        0x0206b4
+#define NV_PGOB_STEPS      16            /* power-switch writes to 0x020520..0x020530 */
+typedef struct {
+    uint32_t last[NV_PGOB_STEPS];   /* each step's register when its wait ended */
+    int      failed_step;           /* first step whose bit 31 stayed set for 2 s, -1 = none */
+    uint32_t pmc;                   /* PMC_ENABLE after */
+} nv_pgob_result;
+int nv_pgob_reg(uint32_t off);      /* the registers nv_gr_pgob writes (nv_wr_allowed) */
+int nv_gr_pgob(const nv_gpu *g, nv_pgob_result *r);   /* 0 ok, -1 a write refused, -2 a step timed out */
+
+/* ---- VRAM through PRAMIN (nv_vram.c) ---- */
+
+#define NV_PRAMIN_BASE   0x001700   /* the 1 MB window at BAR0 + 0x700000: VRAM address >> 16 */
+#define NV_MAX_FBP       8
+#define NV_VRAM_BLOCK    4096       /* bytes per MB in the sparse pass */
+#define NV_VRAM_BAD_KEEP 8
+typedef struct {
+    uint32_t mb, dense_mb;
+    uint64_t sparse_wr_ns, sparse_rd_ns, dense_ns;   /* PTIMER */
+    uint32_t errors;
+    int      nbad;
+    uint64_t bad_addr[NV_VRAM_BAD_KEEP];
+    uint32_t bad_want[NV_VRAM_BAD_KEEP], bad_got[NV_VRAM_BAD_KEEP];
+} nv_vram_result;
+int      nv_pramin_reg(uint32_t off);   /* 0x1700 and the window (nv_wr_allowed) */
+uint32_t nv_vram_mb(const nv_gpu *g, uint32_t fbp_mb[NV_MAX_FBP], int *nfbp);   /* MiB, 0 = none */
+int      nv_vram_test(const nv_gpu *g, uint32_t dense_mb, nv_vram_result *r);  /* 0 ok, -2 errors */
+void     nv_cmd_vram(int die, int test, uint32_t dense_mb);
+
+/* ---- devinit (nv_devinit.c; the script interpreter is nv_init.h) ---- */
+
+int  nv_devinit_wr_ok(uint32_t off);   /* 1 = a VBIOS script may write there */
+void nv_cmd_devinit(int die, const char *op);   /* "" status, "parse", "run", "run trace" */
 
 /* ---- printing helpers (nv_cmd.c) ---- */
 
