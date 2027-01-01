@@ -479,6 +479,23 @@ int       nv_gr_golden(const nv_gpu *g, nv_grctx *r);
 int       nv_gr_compute_i2m(const nv_gpu *g, nv_grctx *r, uint64_t dst, uint32_t value);
 int       nv_gr_compute_sem(const nv_gpu *g, nv_grctx *r, uint64_t sem, uint32_t value);
 void      nv_cmd_grctx(int die, int compute);
+
+/* ---- the first kernel (nv_kernel.c) ---- */
+
+#define NV_QMD_WORDS 64   /* a KEPLER_COMPUTE_B launch descriptor, version 00_06: 256 bytes */
+enum { NV_KERNEL_ALLOC, NV_KERNEL_UPLOAD, NV_KERNEL_LAUNCH, NV_KERNEL_WAIT, NV_KERNEL_CHECK, NV_KERNEL_OK };
+typedef struct {
+    int      stage, setup_done;
+    uint64_t code, cb0, qmd, sem, out, tls;   /* VRAM */
+    uint32_t seq, sem_seen, words, good, first_bad, bad_val;
+    uint64_t ns;                             /* kick to the grid's release semaphore */
+} nv_kernel;
+nv_kernel *nv_kernel_of(const nv_gpu *g);
+void      nv_kernel_fixture(const uint32_t **words, uint32_t *n);
+void      nv_qmd_build(uint32_t q[NV_QMD_WORDS], uint64_t cb0, uint32_t cb0_size, uint64_t sem, uint32_t payload,
+                       uint32_t ctas, uint32_t threads, uint32_t regs);
+int       nv_gr_kernel(const nv_gpu *g, nv_grctx *r, nv_kernel *k);
+void      nv_cmd_kernel(int die);
 void     nv_cmd_fifo(int die, const char *op);
 
 /* ---- printing helpers (nv_cmd.c) ---- */

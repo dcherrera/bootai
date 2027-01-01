@@ -262,6 +262,75 @@ static void test_golden_needs(void) {
           "without pgob: PGRAPH's units don't answer");
 }
 
+
+/* nv_qmd_build against the bit positions of open-gpu-doc cla1c0qmd.h (QMD 00_06), by word */
+static void test_qmd(void) {
+    uint32_t q[NV_QMD_WORDS];
+    nv_qmd_build(q, 0x0000001220304100ull, 0x100, 0x0000003420305100ull, 0x77, 16, 128, 8);
+    CHECK(q[6] == 1u << 10, "SEMAPHORE_RELEASE_ENABLE0: bit 202");
+    CHECK(q[7] == 0xfc000000u, "cache invalidates: bits 250-255");
+    CHECK(q[8] == 0, "PROGRAM_OFFSET 0");
+    CHECK(q[11] == ((1u << 14) | (1u << 16) | (1u << 26)), "FE_SYSMEMBAR, L1_SYSMEMBAR, no call limit");
+    CHECK(q[12] == 16 && q[13] == 0x00010001u, "grid 16 x 1 x 1");
+    CHECK(q[17] == 0 && q[18] == 128u << 16 && q[19] == 0x00010001u, "no shared memory; block 128 x 1 x 1");
+    CHECK(q[20] == (1u | (1u << 29)), "constant buffer 0 valid; L1 16 KB");
+    CHECK(q[23] == 0x20305100u && q[24] == (0x34u | (1u << 31)) && q[25] == 0x77, "release 0: address, one word, payload");
+    CHECK(q[29] == 0x20304100u && q[30] == (0x12u | (1u << 14) | (0x100u << 15)), "cb0: address, invalidate, 256 bytes");
+    CHECK(q[45] == 0 && q[46] == 8u << 24 && q[47] == ((0x30u << 24) | 0x800u), "no local memory; 8 registers; CRS 0x800; SASS 0x30");
+    int others = 0;
+    for (uint32_t i = 0; i < NV_QMD_WORDS; i++)
+        if (i != 6 && i != 7 && i != 11 && i != 12 && i != 13 && i != 18 && i != 19 && i != 20 && i != 23 && i != 24 &&
+            i != 25 && i != 29 && i != 30 && i != 46 && i != 47 && q[i]) others++;
+    CHECK(others == 0, "every other word 0");
+}
+
+static void test_kernel(void) {
+    const nv_gpu *g = board(0);
+    fake_out_clear();
+    nv_cmd("gr 0 kernel");
+    CHECK(fake_out_has("run gpu gr N ctx first"), "no compute channel yet: refused");
+    nv_cmd("gr 0 ctx");
+    fake_out_clear();
+    nv_cmd("gr 0 kernel");
+    nv_kernel *k = nv_kernel_of(g);
+    if (fake_pgraph.launch_err) printf("  launch_err %d\n", fake_pgraph.launch_err);
+    CHECK(fake_pgraph.launches == 1 && fake_pgraph.ran_threads == 2048, "one launch, 16 CTAs of 128 threads");
+    CHECK(fake_out_has("2048 of 2048 words") && fake_out_has("KERNEL OK"), "gpu gr 0 kernel");
+    CHECK(fake_vram_rd(k->out + 5 * 4) == (0x5a5a0000u ^ 5) && fake_vram_rd(k->sem) == k->seq, "output and release read back");
+    CHECK(fake_pgraph.fw_0248 == 64, "Mesa's GK110 setup: 64 writes to 0x248");
+    fake_out_clear();
+    nv_cmd("gr 0 kernel");
+    CHECK(fake_pgraph.launches == 2 && fake_pgraph.fw_0248 == 64 && fake_out_has("KERNEL OK"),
+          "second launch: setup not sent again, new payload");
+    fake_pgraph.bad_index = 1000;
+    fake_out_clear();
+    nv_cmd("gr 0 kernel");
+    CHECK(fake_out_has("2047 of 2048 words") && fake_out_has("first bad out[0x03e8]") && fake_out_has("KERNEL FAILED"),
+          "one wrong word: found, named");
+    fake_pgraph.bad_index = -1;
+    fake_pgraph.no_writes = 1;
+    fake_out_clear();
+    nv_cmd("gr 0 kernel");
+    CHECK(fake_out_has("0 of 2048 words") && fake_out_has("KERNEL FAILED"),
+          "a grid that writes nothing: the last run's words don't count (out is refilled)");
+    fake_pgraph.no_writes = 0;
+    const uint32_t *fw;
+    uint32_t fn;
+    nv_kernel_fixture(&fw, &fn);
+    CHECK(fn == 22 && fw[2] == 0x109c0002u && fw[21] == 0x18000000u, "fixture: 11 instructions, s2r first, exit last");
+    /* on a context without GR init nothing runs: the driver reports the grid never finished */
+    board(0);
+    nv_grctx *r = nv_grctx_of(&g_nv.gpu[0]);
+    nv_gr_golden(&g_nv.gpu[0], r);
+    nv_vram_wr32(&g_nv.gpu[0], r->ctx + 0x200, 0);
+    nv_bar_flush(&g_nv.gpu[0]);
+    nv_kernel_of(&g_nv.gpu[0])->code = 0;
+    nv_kernel_of(&g_nv.gpu[0])->setup_done = 0;
+    fake_out_clear();
+    nv_cmd("gr 0 kernel");
+    CHECK(fake_out_has("the grid never finished") && fake_out_has("KERNEL FAILED"), "no GR init: the grid never finishes");
+}
+
 int main(void) {
     test_tables();
     test_policy();
@@ -269,6 +338,8 @@ int main(void) {
     test_ports();
     test_golden();
     test_golden_needs();
+    test_qmd();
+    test_kernel();
     printf("nv gr tests: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

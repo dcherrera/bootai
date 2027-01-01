@@ -37,11 +37,17 @@ its own MIT notice; drivers/nvk80/tests/ref/ holds nouveau's generated headers f
 
 NVIDIA open-gpu-doc (https://github.com/NVIDIA/open-gpu-doc) and nvgpu's hw_ram_gk20a.h (MIT,
 Copyright NVIDIA Corporation): the GPFIFO entry and push-buffer method formats and the host semaphore
-methods (cla06f.h), the copy-engine methods (cla0b5.h), the compute-class methods (cla1c0.h) and RAMFC word meanings,
-used in drivers/nvk80/nv_fifo.c, nv_ce.c and nv_gr.c; no code copied.
+methods (cla06f.h), the copy-engine methods (cla0b5.h), the compute-class methods (cla1c0.h), the launch
+descriptor layout (cla1c0qmd.h, QMD 00_06) and RAMFC word meanings, used in drivers/nvk80/nv_fifo.c,
+nv_ce.c, nv_gr.c and nv_kernel.c; no code copied.
+
+Mesa, https://gitlab.freedesktop.org/mesa/mesa (MIT, Copyright 2012 Nouveau Project): drivers/nvk80/nv_kernel.c
+follows src/gallium/drivers/nouveau/nvc0/nve4_compute.c (the compute-class setup, launch and launch
+descriptor values) and takes its method offsets from nve4_compute.xml.h; the MIT notice is in the file.
 
 envytools, https://github.com/envytools/envytools
 Copyright (C) 2010-2011 Marcelina Kościelnicka
 drivers/nvk80/tools/fucasm_isa.c transcribes the falcon instruction tables of envydis/falcon.c, and
 fucasm follows easm/envyas's syntax and layout rules. Used under the MIT licence; the full text is in
-drivers/nvk80/tools/fucasm_isa.c.
+drivers/nvk80/tools/fucasm_isa.c. The test kernel's words in drivers/nvk80/nv_kernel.c were assembled
+with envyas -m gk110 (envytools f102b823) and checked with envydis; no envytools code is in the repo.

@@ -38,6 +38,8 @@ Bring-up on a die (in this order; each prints what it read back):
                            FECS's save into our buffer; then a compute channel with a copy of it
     gpu gr N compute       that channel on GR's runlist, KEPLER_COMPUTE_B bound: inline-to-memory and two
                            report semaphores land in VRAM, read back
+    gpu gr N kernel        (after gr N ctx) our first kernel: a QMD launch of a tiny test kernel (16 CTAs
+                           x 128 threads, each writes pattern ^ its index), every word read back
 
     gpu devinit N parse    walk the scripts without running them; `make nvk80-nvinit` builds
                            build/nvk80/nvinit, which runs them over a VBIOS file against a register file
