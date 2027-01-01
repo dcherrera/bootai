@@ -25,6 +25,9 @@ typedef struct {
     int      tagged[FAKE_IMEM_MAX / 64];
     uint32_t cpuctl, bootvec, dmactl, mbox0, mbox1, scratch[8];
     int      starts;
+    /* FECS after init (ctx_ready): the host FIFO commands and the context switch (hub.fuc) */
+    int      ctx_ready, set_chans, saves;
+    uint32_t fifo_data, chan_addr, chan_next;
 } fake_falcon;
 
 typedef struct {

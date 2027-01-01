@@ -3,6 +3,7 @@
  */
 
 #include "fake_falcon.h"
+#include "fake_fifo.h"
 #include "../nv_internal.h"
 
 #include <string.h>
@@ -76,6 +77,27 @@ static void fal_start(fake_falcon *f, int is_fecs) {
     f->scratch[1] = 0x2a000;            /* context size */
     f->scratch[0] |= 0x80000000u;
     f->scratch[7] = 0;
+    f->ctx_ready = 1;
+}
+
+/* hub.fuc's context save: the engine state into the image at the context pointer of the channel in
+ * CHAN_ADDR (instance + 0x210, VA | 4), through that channel's VM. This fake writes 64 words. */
+static void fecs_save(fake_falcon *f) {
+    uint64_t inst = (uint64_t)(f->chan_addr & 0x0FFFFFFFu) << 12, pa;
+    uint32_t lo = fake_vram_rd(inst + 0x210), hi = fake_vram_rd(inst + 0x214);
+    if (!(lo & 4u) || fake_translate(inst, (((uint64_t)hi << 32) | lo) & ~(uint64_t)0xFFFu, &pa) != 0) return;
+    for (uint32_t i = 0; i < 64; i++) fake_vram_wr(pa + 0x100 + i * 4u, 0x0b000000u | i);
+    f->saves++;
+}
+
+static void fecs_cmd(fake_falcon *f, uint32_t cmd) {
+    if (!f->ctx_ready) return;
+    /* bit 31 still set from before: a host polling it sees "done" before FECS has even begun, so in
+     * this fake the command is simply lost (the race the clear at 0x840 prevents) */
+    if (f->scratch[0] & 0x80000000u) return;
+    if (cmd == 1 && (f->fifo_data & 0x80000000u)) { f->chan_addr = f->fifo_data; f->set_chans++; }
+    else return;
+    f->scratch[0] |= 0x80000000u;      /* main_done */
 }
 
 static uint32_t mem_rd(fake_falcon *f, int imem) {
@@ -112,6 +134,8 @@ static int fal_rd(fake_falcon *f, uint32_t r, uint32_t *v) {
         *v = f->scratch[(r - NV_FAL_SCRATCH0) / 4];
         return 1;
     }
+    if (r == 0xb00) { *v = f->chan_addr; return 1; }
+    if (r == 0xb04) { *v = f->chan_next; return 1; }
     *v = 0;
     return 1;
 }
@@ -135,6 +159,19 @@ static void fal_wr(fake_falcon *f, uint32_t r, uint32_t v, int is_fecs, int gpc)
     }
     case NV_FAL_DMEMC:    f->dmemc = v; return;
     case NV_FAL_DMEMD:    mem_wr(f, 0, v, gpc); return;
+    }
+    if (!is_fecs) return;
+    switch (r) {
+    case 0x840: f->scratch[0] &= ~v; return;            /* CC_SCRATCH_CLR(0) */
+    case 0x500: f->fifo_data = v; return;
+    case 0x504: fecs_cmd(f, v); return;
+    case 0xb04: f->chan_next = v; return;
+    case 0x000:                                          /* INTR_SET: CHSW with no next channel = unload */
+        if ((v & 0x100u) && f->ctx_ready && (f->chan_addr & 0x80000000u) && !(f->chan_next & 0x80000000u)) {
+            fecs_save(f);
+            f->chan_addr &= ~0x80000000u;
+        }
+        return;
     }
 }
 
@@ -199,6 +236,7 @@ int fake_gr_rd(uint32_t off, uint32_t *v) {
         return 1;
     }
     if (off >= 0x400000 && off < 0x406000 && !fake_gr.powered) { *v = 0xBADF1002u; return 1; }
+    if (off == 0x404170) { *v = fake_get_reg(0, off) & ~0x10u; return 1; }   /* FE power mode: switches at once */
     if (ring_rd(off, v)) return 1;
     if (off == NV_PMC_UNK260) { *v = fake_gr.unk260; return 1; }
     if (off >= NV_FECS && off < NV_FECS + 0x1000u) {

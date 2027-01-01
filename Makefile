@@ -30,7 +30,7 @@ endif
 # drivers/nvk80: the K80 driver, self-contained; efi/nvk80_efi.c is BootAI's side of it
 NVK80_SRC = $(addprefix drivers/nvk80/, nv_pci.c nv_chip.c nv_clk.c nv_rom.c nv_map.c nv_cmd.c nv_falcon.c nv_fal_cmd.c nv_ring.c \
             nv_vbios.c nv_init.c nv_devinit.c nv_pgob.c nv_grctx.c nv_vram.c \
-            nv_mem.c nv_mmu.c nv_fifo.c nv_fifo_cmd.c nv_ce.c)
+            nv_mem.c nv_mmu.c nv_fifo.c nv_fifo_cmd.c nv_ce.c nv_gr.c)
 
 # Phase 1: EFI layer only (console + input + memory)
 EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_tcp_api.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c efi/ba_ap.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c \

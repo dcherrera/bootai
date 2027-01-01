@@ -14,6 +14,9 @@
  *   - KEPLER_DMA_COPY_A (0xa0b5) on CE0's runlist copies by physical address between VRAM and DMA
  *     buffers (nv_dma_alloc); a host side without bus mastering on the die and every bridge above
  *     it is a master abort (nothing copied), then the one-word semaphore release;
+ *   - GR's runlist runs once FECS has finished init (fake_falcon.h): host methods as above, SET_OBJECT
+ *     into the FE object table (0x404200 + subchannel * 4), compute-class methods consumed with no
+ *     effect, which is what the die does before GR's init lists (plan 4.1);
  *   - a bind without BAR1's USERD snoop set up (0x1704, 0x2254) is a bind error
  *     (SNOOP_WITHOUT_BAR1, nouveau's enum name) [inferred: not provoked on the die].
  */
@@ -37,7 +40,7 @@ typedef struct {
     int      enabled[FAKE_CHAN], pending[FAKE_CHAN], binds[FAKE_CHAN];
     uint32_t gp_put[FAKE_CHAN];         /* as loaded at bind */
     uint32_t klass[FAKE_CHAN][8];       /* SET_OBJECT per subchannel */
-    int      releases, memreq, method_err, preempts, gpptr_err;
+    int      releases, memreq, method_err, preempts, gpptr_err, gr_methods;
     int      ce_copies, ce_err, ce_aborts;   /* the copy engine (class 0xa0b5 on CE0's runlist) */
     uint64_t ce_bytes;
     uint64_t ce_flip_addr;                  /* a VRAM word the copy engine reads with bit 0 flipped (0 = none) */
@@ -57,3 +60,4 @@ uint64_t fake_vram_gen(void);
 uint64_t fake_vram_page_gen(uint64_t pa);
 uint64_t fake_vram_entry_gen(uint64_t pa);
 uint32_t fake_get_reg(int die, uint32_t off);
+int      fake_translate(uint64_t inst, uint64_t va, uint64_t *pa);   /* the MMU walk (faults like the PBDMA's) */

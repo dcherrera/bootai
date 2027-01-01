@@ -420,6 +420,26 @@ nv_ce *nv_ce_up(const nv_gpu *g);
 int    nv_ce_copy(const nv_gpu *g, nv_ce *ce, uint64_t dst, int dst_t, uint64_t src, int src_t,
                   uint64_t bytes, uint32_t timeout_us);
 void   nv_cmd_ce(int die, const char *op, uint32_t mb);
+
+/* ---- GR context and the compute class (nv_gr.c) ---- */
+
+enum { NV_GRCTX_FIFO, NV_GRCTX_CTXCTL, NV_GRCTX_FE, NV_GRCTX_ALLOC, NV_GRCTX_SET_CHAN, NV_GRCTX_SAVE,
+       NV_GRCTX_OK };
+#define NV_GRCTX_HEAD 16
+typedef struct {
+    int      ready, stage, bound_class;
+    uint32_t size, written, chan_addr, chan_after;
+    uint64_t data, image;         /* VRAM: CB_RESERVED + the image */
+    uint64_t mmu_wr, mmu_rd;      /* the GPC MMU's fault buffers */
+    nv_chan *chan;
+    uint32_t head[NV_GRCTX_HEAD];
+} nv_grctx;
+int       nv_gr_reg(uint32_t off);
+nv_grctx *nv_grctx_of(const nv_gpu *g);
+int       nv_gr_golden(const nv_gpu *g, nv_grctx *r);
+int       nv_gr_compute_i2m(const nv_gpu *g, nv_grctx *r, uint64_t dst, uint32_t value);
+int       nv_gr_compute_sem(const nv_gpu *g, nv_grctx *r, uint64_t sem, uint32_t value);
+void      nv_cmd_grctx(int die, int compute);
 void     nv_cmd_fifo(int die, const char *op);
 
 /* ---- printing helpers (nv_cmd.c) ---- */
