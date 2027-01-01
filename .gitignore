@@ -10,3 +10,4 @@ esp/
 DownloadedModels/
 OpenCore-*.zip
 .teamide/
+build/
