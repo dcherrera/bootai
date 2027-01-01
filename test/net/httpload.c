@@ -1,10 +1,12 @@
 /*
  * httpload.c — parallel HTTP/1.0 load for a BootAI board (or QEMU's hostfwd)
  *
- *   httpload HOST PORT [-c CONNS] [-n REQUESTS] [-p PATH] [-i IDLE] [-f FIRST_MS] [-t TIMEOUT_MS] [-P NPORTS]
+ *   httpload HOST PORT [-c CONNS] [-n REQUESTS] [-d SECONDS] [-p PATH] [-i IDLE] [-f FIRST_MS]
+ *            [-t TIMEOUT_MS] [-P NPORTS]
  *
  * One process, no threads: CONNS sockets at once under poll(), each doing back-to-back
- * "GET PATH HTTP/1.0" until REQUESTS are done. IDLE extra sockets connect first and
+ * "GET PATH HTTP/1.0" until REQUESTS are done. With -d, new requests stop after SECONDS
+ * (REQUESTS, default then 2M, is the cap). IDLE extra sockets connect first and
  * send nothing (a slow client); the load must still get through beside them.
  * Counts every request that does not come back as a whole 200: refused (RST to the SYN),
  * reset (RST or EOF before a status line), timeout, bad status, short body.
@@ -110,17 +112,20 @@ static int response_ok(slot *s) {
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s HOST PORT [-c CONNS] [-n REQUESTS] [-p PATH] [-i IDLE] "
-                        "[-f FIRST_MS] [-t TIMEOUT_MS]\n", argv[0]);
+        fprintf(stderr, "usage: %s HOST PORT [-c CONNS] [-n REQUESTS] [-d SECONDS] [-p PATH] [-i IDLE] "
+                        "[-f FIRST_MS] [-t TIMEOUT_MS] [-P NPORTS]\n", argv[0]);
         return 2;
     }
     int conns = 8, idle = 0;
     long total_req = 1000;
+    int n_given = 0;
+    double dur_s = 0;
     const char *path = "/health";
     double first_max = 1e9, timeout = 10000;
     for (int i = 3; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "-c")) conns = atoi(argv[i + 1]);
-        else if (!strcmp(argv[i], "-n")) total_req = atol(argv[i + 1]);
+        else if (!strcmp(argv[i], "-n")) { total_req = atol(argv[i + 1]); n_given = 1; }
+        else if (!strcmp(argv[i], "-d")) dur_s = atof(argv[i + 1]);
         else if (!strcmp(argv[i], "-p")) path = argv[i + 1];
         else if (!strcmp(argv[i], "-i")) idle = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "-f")) first_max = atof(argv[i + 1]);
@@ -128,6 +133,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-P")) g_nports = atoi(argv[i + 1]);
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
+    if (dur_s > 0 && !n_given) total_req = 2000000;
     if (conns < 1 || conns + idle > MAX_CONNS || total_req < 1 || g_nports < 1) {
         fprintf(stderr, "need 1 <= CONNS, CONNS + IDLE <= %d, REQUESTS >= 1\n", MAX_CONNS);
         return 2;
@@ -162,6 +168,7 @@ int main(int argc, char **argv) {
     double t_start = now_ms();
 
     while (done < total_req) {
+        if (dur_s > 0 && started < total_req && now_ms() - t_start > dur_s * 1e3) total_req = started;
         for (int i = 0; i < conns; i++) {
             if (s[i].st == ST_IDLE && started < total_req) {
                 started++;
