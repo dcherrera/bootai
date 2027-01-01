@@ -20,7 +20,7 @@ CFLAGS += -DDEBUG_REMOTE
 endif
 
 # Phase 1: EFI layer only (console + input + memory)
-EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c
+EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c
 
 # Phase 3: UEFI libc shim (malloc/printf via UEFI Boot Services)
 LIBC_SRC  = efi/uefi_libc.c
@@ -52,7 +52,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-qemu-rtl8139
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -261,6 +261,19 @@ export-vocab:
 
 test-iwn-crypto: iwn/iwn_crypto.c iwn/test_crypto.c
 	cc -std=c11 -Wall -Wextra -O2 -o test_crypto iwn/test_crypto.c iwn/iwn_crypto.c && ./test_crypto && rm -f test_crypto
+
+# rtl8111 host test: the driver against a simulated chip (test/host/rtl8111/)
+RTL8111_TEST_SRC = test/host/rtl8111/test_rtl8111.c test/host/rtl8111/fake_chip.c \
+                   rtl8111/rtl8111_hw.c
+test-rtl8111: $(RTL8111_TEST_SRC) rtl8111/rtl8111.h rtl8111/rtl8111_internal.h rtl8111/rtl8111_regs.h
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -fshort-wchar -I . -o build/test/test_rtl8111 $(RTL8111_TEST_SRC)
+	./build/test/test_rtl8111
+
+# rtl8111 in headless QEMU (rtl8139 C+): driver takes the NIC; skips it when a firmware driver owns it
+test-qemu-rtl8139: all_bootai.efi
+	test/qemu/rtl8139_boot.sh probe
+	test/qemu/rtl8139_boot.sh owned
 
 clean:
 	rm -f $(ALL_OBJ) $(PHASE1_OBJ) $(PHASE3_OBJ) $(PHASE4_OBJ) \

@@ -1,0 +1,158 @@
+/*
+ * test_rtl8111.c — host tests for the rtl8111 driver against fake_chip
+ *
+ *   make test-rtl8111
+ */
+
+#include "fake_chip.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+static int checks;
+
+#define CHECK(cond, what) do { \
+    checks++; \
+    if (!(cond)) { failures++; printf("  FAIL %s:%d %s\n", __func__, __LINE__, what); } \
+} while (0)
+
+static const uint8_t MAC_8168[6] = { 0x02, 0x00, 0x5e, 0x10, 0x20, 0x30 };
+static const uint8_t MAC_QEMU[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
+static const uint8_t MAC_FF[6]   = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+
+#define TXCFG_8168  0x2F900700u   /* 8168E-VL (XID 2c9) with IFG bits set */
+#define TXCFG_QEMU  0x74800000u   /* QEMU rtl8139 C+ */
+
+/* ---- chip table ---- */
+
+static void test_chip_lookup(void) {
+    rtl8111_chip c;
+    CHECK(rtl8111_chip_lookup(TXCFG_8168, &c) == 0, "8168E-VL found");
+    CHECK(strcmp(c.name, "RTL8168E-VL") == 0 && c.gig == 1, "8168E-VL row");
+    CHECK(c.txpoll == RTL_TXPOLL_GIG && c.rx_len_mask == RTL_RXD_LEN_GIG && c.rx_stat_shift == 1,
+          "8168E-VL doorbell/len/shift");
+    CHECK((c.cpcmd & RTL_CPCMD_MACSTAT_DIS) && !(c.cpcmd & RTL_CPCMD_RX_EN), "8168E-VL MACSTAT, no RX_EN");
+    CHECK(c.rxcfg_extra == RTL_RXCFG_EARLYOFF, "8168E-VL early-off");
+
+    CHECK(rtl8111_chip_lookup(TXCFG_QEMU, &c) == 0, "8139C+ found");
+    CHECK(c.gig == 0 && c.txpoll == RTL_TXPOLL_CP && c.rx_len_mask == RTL_RXD_LEN_CP &&
+          c.rx_stat_shift == 0 && (c.cpcmd & RTL_CPCMD_RX_EN), "8139C+ row");
+
+    CHECK(rtl8111_chip_lookup(0x4C000000u, &c) != 0, "8168G refused (not supported yet)");
+    CHECK(rtl8111_chip_lookup(0x00000000u, &c) != 0, "hwrev 0 (8169) never matches the sentinel");
+}
+
+/* ---- BAR pick ---- */
+
+static void test_pick_bar(void) {
+    uint8_t bar = 9, io = 9;
+    CHECK(rtl8111_pick_bar(0xE001, 0, 0xF7C00004, 0, &bar, &io) == 0 && bar == 2 && io == 0,
+          "8168: 64-bit MMIO bar 2");
+    CHECK(rtl8111_pick_bar(0xC001, 0xFEBD1000, 0, 0, &bar, &io) == 0 && bar == 1 && io == 0,
+          "qemu: 32-bit MMIO bar 1");
+    CHECK(rtl8111_pick_bar(0xE001, 0, 0, 0, &bar, &io) == 0 && bar == 0 && io == 1,
+          "no MMIO: I/O bar 0");
+    CHECK(rtl8111_pick_bar(0xE001, 0, 0x00000004, 0x6, &bar, &io) == 0 && bar == 2 && io == 0,
+          "64-bit MMIO above 4 GiB");
+    CHECK(rtl8111_pick_bar(0, 0, 0, 0, &bar, &io) != 0, "nothing usable");
+    CHECK(rtl8111_pick_bar(0xE001, 0x0000D001, 0x0000E101, 0, &bar, &io) == 0 && bar == 0 && io == 1,
+          "I/O-typed bar1/bar2 are not MMIO");
+}
+
+/* ---- probe ---- */
+
+static fake_chip chip_a, chip_b;
+
+static EFI_STATUS probe_one(fake_chip *c) {
+    fake_chip *list[1] = { c };
+    fake_install(list, 1);
+    fake_console_clear();
+    memset(&g_rtl8111, 0, sizeof(g_rtl8111));
+    return rtl8111_probe();
+}
+
+static void test_probe_8168(void) {
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_8168);
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS && rtl8111_is_found(), "8168 chip probes");
+    uint8_t mac[6];
+    rtl8111_get_mac(mac);
+    CHECK(memcmp(mac, MAC_8168, 6) == 0, "MAC from IDR0-5");
+    CHECK(chip_a.bar_used == 2 && chip_a.io_used == 0, "registers through MMIO bar 2");
+    CHECK(strstr(fake_console(), "RTL8168E-VL XID 2c9, MMIO bar 2") != NULL, "probe line XID 2c9");
+
+    int dec = fake_event_index(&chip_a, EV_DECODE_ON);
+    int rst = fake_event_index(&chip_a, EV_RESET_WRITTEN);
+    int bm = fake_event_index(&chip_a, EV_BUSMASTER_ON);
+    CHECK(dec >= 0 && rst > dec && bm > rst, "decode on, then reset, then bus master");
+    CHECK(!(chip_a.regs[RTL_CMD] & RTL_CMD_RESET), "reset completed");
+    uint16_t imr, isr;
+    memcpy(&imr, &chip_a.regs[RTL_IMR], 2);
+    memcpy(&isr, &chip_a.regs[RTL_ISR], 2);
+    CHECK(imr == 0 && isr == 0xFFFF, "IMR 0, ISR acked");
+}
+
+static void test_probe_qemu(void) {
+    fake_init(&chip_a, 0x10EC, 0x8139, TXCFG_QEMU, MAC_QEMU);
+    fake_set_bars(&chip_a, 0xC001, 0xFEBD1000, 0, 0);
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS, "qemu chip probes");
+    CHECK(chip_a.bar_used == 1, "registers through bar 1");
+    CHECK(strstr(fake_console(), "RTL8139C+ XID 748, MMIO bar 1") != NULL, "probe line XID 748");
+}
+
+static void test_probe_io_only(void) {
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_8168);
+    fake_set_bars(&chip_a, 0xE001, 0, 0, 0);
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS && chip_a.io_used == 1 && chip_a.bar_used == 0,
+          "I/O fallback used");
+}
+
+static void test_probe_refusals(void) {
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_8168);
+    chip_a.owned = 1;
+    CHECK(probe_one(&chip_a) != EFI_SUCCESS && !rtl8111_is_found(), "owned NIC skipped");
+    CHECK(chip_a.reg_accesses == 0 && chip_a.n_events == 0, "owned NIC: no register access, no attributes");
+    CHECK(strstr(fake_console(), "owned by a firmware driver, skipped") != NULL, "owned message");
+
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_8168);
+    chip_a.reset_reads = -1;
+    CHECK(probe_one(&chip_a) != EFI_SUCCESS && !rtl8111_is_found(), "reset timeout refused");
+    CHECK(fake_event_index(&chip_a, EV_BUSMASTER_ON) < 0, "no bus master after failed reset");
+    CHECK(strstr(fake_console(), "reset never completed") != NULL, "reset timeout message");
+
+    fake_init(&chip_a, 0x10EC, 0x8168, 0x4C000000u, MAC_8168);
+    CHECK(probe_one(&chip_a) != EFI_SUCCESS && strstr(fake_console(), "TxConfig 0x4c000000") != NULL,
+          "unknown chip refused with its TxConfig");
+
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_FF);
+    CHECK(probe_one(&chip_a) != EFI_SUCCESS && strstr(fake_console(), "invalid MAC") != NULL,
+          "all-FF MAC refused");
+
+    fake_init(&chip_a, 0x8086, 0x10EA, TXCFG_8168, MAC_8168);
+    CHECK(probe_one(&chip_a) == EFI_NOT_FOUND && chip_a.reg_accesses == 0, "Intel NIC not touched");
+}
+
+static void test_probe_second_nic(void) {
+    /* first Realtek owned by firmware, second free: the second is taken */
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_8168);
+    chip_a.owned = 1;
+    fake_init(&chip_b, 0x10EC, 0x8139, TXCFG_QEMU, MAC_QEMU);
+    fake_set_bars(&chip_b, 0xC001, 0xFEBD1000, 0, 0);
+    fake_chip *list[2] = { &chip_a, &chip_b };
+    fake_install(list, 2);
+    fake_console_clear();
+    CHECK(rtl8111_probe() == EFI_SUCCESS && g_rtl8111.device_id == 0x8139, "second NIC taken");
+    CHECK(chip_a.reg_accesses == 0, "owned first NIC untouched");
+}
+
+int main(void) {
+    test_chip_lookup();
+    test_pick_bar();
+    test_probe_8168();
+    test_probe_qemu();
+    test_probe_io_only();
+    test_probe_refusals();
+    test_probe_second_nic();
+    printf("rtl8111 host tests: %d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}

@@ -10,6 +10,7 @@
 #include "model/model.h"
 #include "iwn/iwn.h"
 #include "e1000e/e1000e.h"
+#include "rtl8111/rtl8111.h"
 
 /* Printf (provided by uefi_libc.c) */
 int uefi_printf(const char *fmt, ...);
@@ -1087,6 +1088,12 @@ int ba_exec_cmd(const char *line) {
         return 0;
     }
 
+    /* rtl8111 — Realtek Ethernet status (probes if not found yet) */
+    if (str_eq(line, "rtl8111")) {
+        rtl8111_status_cmd();
+        return 0;
+    }
+
     /* iwn — PCI probe for Intel WiFi */
     if (str_eq(line, "iwn")) {
         iwn_probe();
@@ -1559,8 +1566,8 @@ static void command_repl(void) {
     efi_print_ascii("  Commands: chat, models, load <name>, serve [port],\r\n");
     efi_print_ascii("            ls [path], cat <file>, fetch <url>,\r\n");
     efi_print_ascii("            wifi [scan|connect|disconnect|save], mdns, iwn, netinfo,\r\n");
-    efi_print_ascii("            e1000e [poll|arp], netdiag, meminfo, memmap, mpinfo, tensor, install,\r\n");
-    efi_print_ascii("            hdinfo, diskscan, bootfix, reboot, exit\r\n");
+    efi_print_ascii("            e1000e [poll|arp], rtl8111, netdiag, meminfo, memmap, mpinfo, tensor,\r\n");
+    efi_print_ascii("            install, hdinfo, diskscan, bootfix, reboot, exit\r\n");
     efi_print_ascii("\r\n");
 
     for (;;) {
@@ -1662,6 +1669,7 @@ static void __attribute__((used)) app_main(void) {
 
     /* Auto-probe wired Ethernet (before network init so DHCP can use it) */
     e1000e_probe();
+    rtl8111_probe();
 
     /* Initialize networking (wired Ethernet + DHCP) */
     efi_print_ascii("  Initializing network...\r\n");
