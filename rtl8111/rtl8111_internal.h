@@ -102,8 +102,6 @@ int  rtl8111_phy_write(uint32_t reg, uint16_t val);
 void rtl8111_phy_start(void);
 /* Read link state into g_rtl8111.link_*; returns link_up */
 int  rtl8111_link_check(void);
-/* Poll the link up to 5 s, printing the result */
-void rtl8111_wait_link(void);
 
 /* Rings (rtl8111_ring.c). rings_start: 0 = ok, -1 = allocation failed */
 int  rtl8111_rings_start(void);

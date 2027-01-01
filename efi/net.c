@@ -247,9 +247,16 @@ EFI_STATUS efi_net_init(void) {
             if (rtl8111_snp_is_installed()) {
                 efi_print_ascii("  No UEFI IP stack — using rtl8111 custom stack\r\n");
                 ns_init(NULL);
-                if (ns_dhcp_run() == 0) {
-                    net_available = 1;
-                    return EFI_SUCCESS;
+                /* Gigabit autoneg after the PHY reset can outlast the probe's
+                 * link wait, and one DISCOVER into a dead link is lost: wait for
+                 * link again and try DHCP up to 3 times */
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    if (!rtl8111_is_up())
+                        rtl8111_wait_link();
+                    if (ns_dhcp_run() == 0) {
+                        net_available = 1;
+                        return EFI_SUCCESS;
+                    }
                 }
                 efi_print_ascii("  Custom DHCP failed\r\n");
                 return EFI_DEVICE_ERROR;
