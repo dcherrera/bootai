@@ -18,6 +18,12 @@
  *     semaphore) land only if the image carries the marker and its header points at an MMIO list
  *     whose pagepool, bundle and attribute buffers map in the channel's VM. Otherwise the methods
  *     are consumed with no effect, as on the die before 4.1.
+ *   - LAUNCH (0x2bc = 3) with the compute channel's context good: the QMD at LAUNCH_DESC_ADDRESS << 8 is
+ *     read through the channel's VM; the code at CODE_ADDRESS + PROGRAM_OFFSET must be the fixture
+ *     (words kept here, a copy of the driver's), local memory (TEMP) set, constant buffer 0 valid and
+ *     mapped, at least 5 registers; then the fixture's contract runs for every CTA and thread of the
+ *     QMD (out[ctaid * 128 + tid] = c0[8] ^ that index, out at c0[0]) and release 0 writes its
+ *     payload if enabled. Anything missing: nothing runs (launch_err says why).
  */
 
 #pragma once
@@ -44,6 +50,12 @@ typedef struct {
     int      loads, ctx_ok[8];
     int      i2m, sems;
     uint32_t i2m_reg[5];
+    /* the compute class's launch (nv_kernel.c): state methods, then LAUNCH reads the QMD */
+    uint64_t code_va, temp_va, desc_va;
+    uint32_t temp_size, fw_0248;
+    int      launches, launch_err, ran_threads;
+    int      bad_index;         /* >= 0: that thread writes a wrong word */
+    int      no_writes;         /* the grid runs and releases but writes nothing */
 } fake_pgraph_t;
 
 extern fake_pgraph_t fake_pgraph;

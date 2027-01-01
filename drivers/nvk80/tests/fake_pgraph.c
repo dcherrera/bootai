@@ -71,6 +71,7 @@ void fake_pgraph_reset(void) {
 void fake_pgraph_init(int ngpc) {
     clear(&fake_pgraph, sizeof(fake_pgraph));
     fake_pgraph.ngpc = ngpc > FP_GPC ? FP_GPC : ngpc;
+    fake_pgraph.bad_index = -1;
     for (int i = 0; i < FP_GPC; i++) {
         fake_pgraph.tpcs[i] = 3;
         fake_pgraph.ppc[i][0] = 0x5;
@@ -268,6 +269,65 @@ void fake_pgraph_load(int c, uint64_t inst) {
     fake_pgraph.ctx_ok[c] = 1;
 }
 
+/* the fixture kernel's words (nv_kernel.c), kept here so a change to the driver's copy is caught */
+static const uint32_t FIXTURE[] = {
+    0xfcfcfcfc, 0x08fcfcfc, 0x109c0002, 0x86400000, 0x129c0006, 0x86400000, 0x001c000a, 0x64c03c00,
+    0x011c0012, 0x64c03c00, 0x001c0402, 0xe0c01c00, 0x011c000a, 0xe0c00800, 0x001c1012, 0xe2002000,
+    0xfcfcfcfc, 0x08fcfcfc, 0x001c0810, 0xe4000000, 0x001c003c, 0x18000000,
+};
+
+enum { FL_NO_CODE = 1, FL_NO_TEMP, FL_QMD, FL_NO_CB0, FL_REGS, FL_GRID };
+
+static int vread(uint64_t inst, uint64_t va, uint32_t *v) {
+    uint64_t pa;
+    if (fake_translate(inst, va, &pa)) return -1;
+    *v = fake_vram_rd(pa);
+    return 0;
+}
+
+static void launch(uint64_t inst) {
+    uint32_t q[64], w;
+    for (uint32_t i = 0; i < 64; i++)
+        if (vread(inst, fake_pgraph.desc_va + i * 4u, &q[i])) { fake_pgraph.launch_err = FL_QMD; return; }
+    uint64_t code = fake_pgraph.code_va + q[8];
+    for (uint32_t i = 0; i < sizeof(FIXTURE) / 4u; i++)
+        if (!fake_pgraph.code_va || vread(inst, code + i * 4u, &w) || w != FIXTURE[i]) {
+            fake_pgraph.launch_err = FL_NO_CODE;
+            return;
+        }
+    if (!fake_pgraph.temp_va || !fake_pgraph.temp_size || vread(inst, fake_pgraph.temp_va, &w)) {
+        fake_pgraph.launch_err = FL_NO_TEMP;
+        return;
+    }
+    uint64_t cb0 = ((uint64_t)(q[30] & 0xffu) << 32) | q[29];
+    uint32_t out_lo, out_hi, pattern;
+    if (!(q[20] & 1u) || (q[30] >> 15) < 12 || vread(inst, cb0, &out_lo) || vread(inst, cb0 + 4, &out_hi) ||
+        vread(inst, cb0 + 8, &pattern)) {
+        fake_pgraph.launch_err = FL_NO_CB0;
+        return;
+    }
+    if ((q[46] >> 24) < 5) { fake_pgraph.launch_err = FL_REGS; return; }
+    uint32_t ctas = q[12], threads = q[18] >> 16;
+    if (!ctas || !threads || ctas > 64 || threads > 1024 || (q[13] & 0xffffu) != 1 || (q[19] & 0xffffu) != 1) {
+        fake_pgraph.launch_err = FL_GRID;
+        return;
+    }
+    for (uint32_t c = 0; c < ctas; c++)
+        for (uint32_t t = 0; t < threads; t++) {
+            uint32_t i = c * 128u + t;   /* the fixture's shl 0x7 */
+            uint64_t pa;
+            uint32_t v = pattern ^ i ^ ((int)i == fake_pgraph.bad_index ? 0x100u : 0);
+            if (!fake_pgraph.no_writes && !fake_translate(inst, ((uint64_t)out_hi << 32 | out_lo) + 4ull * i, &pa))
+                fake_vram_wr(pa, v);
+            fake_pgraph.ran_threads++;
+        }
+    if (q[6] & (1u << 10)) {   /* SEMAPHORE_RELEASE_ENABLE0 */
+        uint64_t pa;
+        if (!fake_translate(inst, ((uint64_t)(q[24] & 0xffu) << 32) | q[23], &pa)) fake_vram_wr(pa, q[25]);
+    }
+    fake_pgraph.launches++;
+}
+
 int fake_pgraph_method(int c, uint64_t inst, uint32_t m, uint32_t d) {
     static uint32_t sem[3];
     uint64_t pa;
@@ -282,5 +342,13 @@ int fake_pgraph_method(int c, uint64_t inst, uint32_t m, uint32_t d) {
         uint64_t va = ((uint64_t)(sem[0] & 0xffu) << 32) | sem[1];
         if (!fake_translate(inst, va, &pa)) { fake_vram_wr(pa, sem[2]); fake_pgraph.sems++; }
     }
+    else if (m == 0x1608) fake_pgraph.code_va = (fake_pgraph.code_va & 0xffffffffu) | (uint64_t)d << 32;
+    else if (m == 0x160c) fake_pgraph.code_va = (fake_pgraph.code_va & ~(uint64_t)0xffffffffu) | d;
+    else if (m == 0x790) fake_pgraph.temp_va = (fake_pgraph.temp_va & 0xffffffffu) | (uint64_t)d << 32;
+    else if (m == 0x794) fake_pgraph.temp_va = (fake_pgraph.temp_va & ~(uint64_t)0xffffffffu) | d;
+    else if (m == 0x2e8) fake_pgraph.temp_size = d;
+    else if (m == 0x248) fake_pgraph.fw_0248++;
+    else if (m == 0x2b4) fake_pgraph.desc_va = (uint64_t)d << 8;
+    else if (m == 0x2bc && d == 3) launch(inst);
     return 1;
 }
