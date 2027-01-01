@@ -12,6 +12,7 @@
  */
 
 #include "efi.h"
+#include "efi/ssh_server.h"
 
 /* http_response type and helpers — defined in http_server.c */
 typedef struct {
@@ -417,8 +418,8 @@ static void mgmt_hex32(uint32_t val, char *out) {
 void mgmt_handle_update(tcp4_conn_t *client, const char *auth_header,
                          int auth_header_len, const char *body_start,
                          int body_bytes_read, int content_length) {
-    /* 1. Auth check */
-    if (!mgmt_auth_check(auth_header, auth_header_len)) {
+    /* 1. Auth check (and off entirely while SSH is on, unless mgmt_api=1) */
+    if (!ba_ssh_mgmt_api_allowed() || !mgmt_auth_check(auth_header, auth_header_len)) {
         const char *r = "HTTP/1.0 403 Forbidden\r\n"
                         "Content-Type: application/json\r\n"
                         "Content-Length: 34\r\n\r\n"
@@ -613,6 +614,14 @@ void mgmt_handle_update(tcp4_conn_t *client, const char *auth_header,
 /* ---- Router ---- */
 
 void mgmt_route(http_request *req, http_response *resp) {
+    /* ssh=1: management is over SSH; the plaintext command, log and update endpoints are off
+     * unless mgmt_api=1 (David, 2027-01-01). /api/health stays. */
+    if (!ba_ssh_mgmt_api_allowed() && !(req->path_len == 11 && mgmt_strncmp(req->path, "/api/health", 11) == 0)) {
+        const char *body = "{\"ok\":false,\"error\":\"management API off while SSH is on (mgmt_api=1 keeps it)\"}";
+        http_format_response(resp, 403, "Forbidden", "application/json", body, mgmt_strlen(body));
+        return;
+    }
+
     /* Auth check */
     if (!mgmt_auth_check(req->auth_header, req->auth_header_len)) {
         const char *body = "{\"ok\":false,\"error\":\"unauthorized\"}";

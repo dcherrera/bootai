@@ -12,7 +12,8 @@
 #   --good    make it the default image for every node instead
 #   --efi     BootAI binary (default ./all_bootai.efi)
 #   --snp16   DUET with BiosSnp16 (SNP over the NIC's PXE ROM); default: without
-#   --reboot  node address: ask the running node to reboot now (token stays on
+#   --reboot  node address: ask the running node to reboot now, over SSH (through the boot
+#             server) when the node runs SSH, else its management API (token stays on
 #             the server); without it, the new build runs at the next power-on
 set -eu
 
@@ -52,5 +53,12 @@ fi
 
 if [ -n "$reboot" ]; then
     mac=$(echo "$node" | tr 'A-F:' 'a-f-')
-    ssh "$ssh_host" "sh '$root/src/server/reboot-node.sh' '$root/conf/$mac.conf' '$reboot'"
+    # A node running with ssh=1 has the plaintext management API off: reboot it over SSH, through
+    # the boot server (your key must be one of the node's ssh_key= lines). Else the API.
+    if ssh -J "$ssh_host" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
+           "bootai@${reboot%%:*}" reboot 2>/dev/null; then
+        echo "reboot sent to ${reboot%%:*} over SSH"
+    else
+        ssh "$ssh_host" "sh '$root/src/server/reboot-node.sh' '$root/conf/$mac.conf' '$reboot'"
+    fi
 fi

@@ -3,7 +3,8 @@
 # it what one node (by MAC) boots next. If ROOT/conf/<mac>.conf exists (the
 # node's api_token=, serve=, ...), it is injected into the node's copy; the
 # generic copy in builds/ never holds a secret. ROOT/conf/<mac>.model.conf
-# (model=, model_store=: no secrets, so tools may write it) is appended.
+# (model=, model_store=: no secrets, so tools may write it) is appended, and
+# ROOT/conf/<mac>.ssh.conf (ssh-conf.sh; its keys are refreshed on every placement).
 #
 # Usage: place.sh ROOT IMAGE.img.gz MAC        (MAC: aa:bb:.. or aa-bb-..)
 #        place.sh ROOT IMAGE.img.gz --good     (the default image, no conf)
@@ -31,13 +32,15 @@ mac=$(echo "$who" | tr 'A-F:' 'a-f-')
 echo "$mac" | grep -Eq '^([0-9a-f]{2}-){5}[0-9a-f]{2}$' || { echo "place.sh: bad MAC $who" >&2; exit 2; }
 node="$root/http/nodes/$mac"
 mkdir -p "$node"
+sh "$here/ssh-conf.sh" "$root" "$mac" refresh || echo "place.sh: ssh keys not refreshed; the last ssh.conf stays"
 conf="$root/conf/$mac.conf"
 mconf="$root/conf/$mac.model.conf"
-if [ -r "$conf" ] || [ -r "$mconf" ]; then
+sconf="$root/conf/$mac.ssh.conf"
+if [ -r "$conf" ] || [ -r "$mconf" ] || [ -r "$sconf" ]; then
     all=$(mktemp "$root/conf/.inject.XXXXXX")
     trap 'rm -f "$all"' EXIT
     chmod 0600 "$all"
-    for f in "$conf" "$mconf"; do
+    for f in "$conf" "$mconf" "$sconf"; do
         [ -r "$f" ] && { cat "$f"; [ -z "$(tail -c 1 "$f")" ] || echo; }
     done > "$all"
     sh "$here/inject-conf.sh" "$root/http/builds/$sha/bootai-duet.img.gz" "$all" "$node/bootai-duet.img.gz"

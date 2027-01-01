@@ -10,6 +10,7 @@
 
 #include "efi.h"
 #include "ns_net.h"
+#include "efi/ssh_server.h"
 #include "model/model.h"
 
 /* Printf (provided by uefi_libc.c) */
@@ -458,6 +459,7 @@ static void http_serve_ns(uint16_t port) {
             ba_mdns_poll();
         }
         ns_poll();
+        ba_ssh_server_poll();
         if (!http_pump(0)) gBS->Stall(20);
     }
 
