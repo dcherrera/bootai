@@ -3,6 +3,7 @@
  */
 
 #include "fake_pgraph.h"
+#include "fake_sm.h"
 #include "fake_falcon.h"
 #include "fake_fifo.h"
 #include "../nv_internal.h"
@@ -269,14 +270,7 @@ void fake_pgraph_load(int c, uint64_t inst) {
     fake_pgraph.ctx_ok[c] = 1;
 }
 
-/* the fixture kernel's words (nv_kernel.c), kept here so a change to the driver's copy is caught */
-static const uint32_t FIXTURE[] = {
-    0xfcfcfcfc, 0x08fcfcfc, 0x109c0002, 0x86400000, 0x129c0006, 0x86400000, 0x001c000a, 0x64c03c00,
-    0x011c0012, 0x64c03c00, 0x001c0402, 0xe0c01c00, 0x011c000a, 0xe0c00800, 0x001c1012, 0xe2002000,
-    0xfcfcfcfc, 0x08fcfcfc, 0x001c0810, 0xe4000000, 0x001c003c, 0x18000000,
-};
-
-enum { FL_NO_CODE = 1, FL_NO_TEMP, FL_QMD, FL_NO_CB0, FL_REGS, FL_GRID };
+enum { FL_NO_CODE = 1, FL_NO_TEMP, FL_QMD, FL_NO_CB0, FL_REGS, FL_GRID, FL_SHARED, FL_SM };
 
 static int vread(uint64_t inst, uint64_t va, uint32_t *v) {
     uint64_t pa;
@@ -285,45 +279,47 @@ static int vread(uint64_t inst, uint64_t va, uint32_t *v) {
     return 0;
 }
 
+/* LAUNCH: the QMD, then the grid on the functional SM (fake_sm.c), then release 0 */
 static void launch(uint64_t inst) {
     uint32_t q[64], w;
+    fake_pgraph.launch_err = 0;
     for (uint32_t i = 0; i < 64; i++)
         if (vread(inst, fake_pgraph.desc_va + i * 4u, &q[i])) { fake_pgraph.launch_err = FL_QMD; return; }
-    uint64_t code = fake_pgraph.code_va + q[8];
-    for (uint32_t i = 0; i < sizeof(FIXTURE) / 4u; i++)
-        if (!fake_pgraph.code_va || vread(inst, code + i * 4u, &w) || w != FIXTURE[i]) {
-            fake_pgraph.launch_err = FL_NO_CODE;
-            return;
-        }
+    if (!fake_pgraph.code_va || vread(inst, fake_pgraph.code_va + q[8], &w)) { fake_pgraph.launch_err = FL_NO_CODE; return; }
     if (!fake_pgraph.temp_va || !fake_pgraph.temp_size || vread(inst, fake_pgraph.temp_va, &w)) {
         fake_pgraph.launch_err = FL_NO_TEMP;
         return;
     }
-    uint64_t cb0 = ((uint64_t)(q[30] & 0xffu) << 32) | q[29];
-    uint32_t out_lo, out_hi, pattern;
-    if (!(q[20] & 1u) || (q[30] >> 15) < 12 || vread(inst, cb0, &out_lo) || vread(inst, cb0 + 4, &out_hi) ||
-        vread(inst, cb0 + 8, &pattern)) {
-        fake_pgraph.launch_err = FL_NO_CB0;
-        return;
-    }
-    if ((q[46] >> 24) < 5) { fake_pgraph.launch_err = FL_REGS; return; }
-    uint32_t ctas = q[12], threads = q[18] >> 16;
-    if (!ctas || !threads || ctas > 64 || threads > 1024 || (q[13] & 0xffffu) != 1 || (q[19] & 0xffffu) != 1) {
+    fake_sm_launch l = {
+        .inst = inst, .code_va = fake_pgraph.code_va + q[8],
+        .grid = { q[12], q[13] & 0xffffu, q[13] >> 16 }, .block = { q[18] >> 16, q[19] & 0xffffu, q[19] >> 16 },
+        .regs = q[46] >> 24, .shared = q[17] & 0x3ffffu,
+        .cb0_va = ((uint64_t)(q[30] & 0xffu) << 32) | q[29], .cb0_size = q[30] >> 15,
+    };
+    if (!(q[20] & 1u) || !l.cb0_size || vread(inst, l.cb0_va, &w)) { fake_pgraph.launch_err = FL_NO_CB0; return; }
+    if (!l.regs) { fake_pgraph.launch_err = FL_REGS; return; }
+    if (!l.grid[0] || !l.grid[1] || !l.grid[2] || !l.block[0] || !l.block[1] || !l.block[2]) {
         fake_pgraph.launch_err = FL_GRID;
         return;
     }
-    for (uint32_t c = 0; c < ctas; c++)
-        for (uint32_t t = 0; t < threads; t++) {
-            uint32_t i = c * 128u + t;   /* the fixture's shl 0x7 */
-            uint64_t pa;
-            uint32_t v = pattern ^ i ^ ((int)i == fake_pgraph.bad_index ? 0x100u : 0);
-            if (!fake_pgraph.no_writes && !fake_translate(inst, ((uint64_t)out_hi << 32 | out_lo) + 4ull * i, &pa))
-                fake_vram_wr(pa, v);
-            fake_pgraph.ran_threads++;
+    uint32_t l1 = (q[20] >> 29) & 7u;   /* L1_CONFIGURATION: 16, 32, 48 KB directly addressable */
+    if (l1 < 1 || l1 > 3 || l.shared > l1 * 0x4000u) { fake_pgraph.launch_err = FL_SHARED; return; }
+    fake_sm_hook.bad_store = fake_pgraph.bad_index;
+    fake_sm_hook.no_writes = fake_pgraph.no_writes;
+    fake_sm_hook.stores = 0;
+    if (fake_sm_run(&l, &fake_pgraph.sm) != FSM_OK) { fake_pgraph.launch_err = FL_SM; return; }   /* a trap: never ends */
+    fake_pgraph.ran_threads += (int)fake_pgraph.sm.threads;
+    fake_pgraph.clock += 1000u + fake_pgraph.sm.insns;   /* a timestamp that moves forward with the work */
+    if (q[6] & (1u << 10)) {   /* SEMAPHORE_RELEASE_ENABLE0: one word (bit 799) or four (payload, 0, timestamp) */
+        uint64_t pa, va = ((uint64_t)(q[24] & 0xffu) << 32) | q[23];
+        if (!fake_translate(inst, va, &pa)) {
+            fake_vram_wr(pa, q[25]);
+            if (!(q[24] >> 31)) {
+                fake_vram_wr(pa + 4, 0);
+                fake_vram_wr(pa + 8, (uint32_t)fake_pgraph.clock);
+                fake_vram_wr(pa + 12, (uint32_t)(fake_pgraph.clock >> 32));
+            }
         }
-    if (q[6] & (1u << 10)) {   /* SEMAPHORE_RELEASE_ENABLE0 */
-        uint64_t pa;
-        if (!fake_translate(inst, ((uint64_t)(q[24] & 0xffu) << 32) | q[23], &pa)) fake_vram_wr(pa, q[25]);
     }
     fake_pgraph.launches++;
 }

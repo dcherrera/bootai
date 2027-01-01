@@ -6,10 +6,9 @@
  *                       pattern ^ i to out[i]; all 2048 words compared, the grid's end seen by the
  *                       QMD's release semaphore
  *
- * The kernel is a test fixture, not a kernel path: its machine code is the 11 words below, written
- * in envytools' GK110 assembly (envyas -m gk110, envytools commit f102b823, MIT) and checked by
- * disassembling the words back with envydis, which printed the same program. The listing is in
- * K_PATTERN. How later kernels get their code is a later decision.
+ * The kernel is kernels/fixture.kas, assembled by our kepas into an NVKB image (build/nvk80/kern/
+ * fixture.h) and run through the loader (nv_kbin.c), like every kernel. Its 11 words are the Phase 4
+ * fixture's, made then with envyas and checked with envydis (the kepas test holds them).
  *
  * The launch is Mesa's for this class (src/gallium/drivers/nouveau/nvc0/nve4_compute.c,
  * nve4_screen_compute_setup + nve4_launch_grid + nve4_compute_setup_launch_desc, MIT): local
@@ -61,43 +60,18 @@
 #define CP_TEX_CB_INDEX        0x2608
 
 #define K_CTAS        16
-#define K_THREADS     128      /* the kernel's shl 0x7: one CTA is 128 threads */
-#define K_WORDS       (K_CTAS * K_THREADS)
 #define K_PATTERN_XOR 0x5a5a0000u
-#define K_REGS        8        /* $r0..$r4 used; allocated in 8s */
-#define TLS_PER_MP    0x20000u /* 64 warps x a 0x800 call/return stack, Mesa's CRS size, no local memory */
-#define TLS_MPS       16       /* room for every MP id of a GK110-class die (15 SMX) */
 
-/* The fixture. Each 64-byte group starts with a scheduling word: 0x08 << 56 plus 7 issue delays, one
- * per instruction (Mesa's emitter: byte i at bit 2 + 8i, 0x20 | stall cycles); 0x3f for all, the
- * longest stall, as nothing here is timing-critical. Words as 64-bit instructions, low word first. */
-static const uint32_t K_PATTERN[] = {
-    0xfcfcfcfc, 0x08fcfcfc,   /* sched 0x3f 0x3f 0x3f 0x3f 0x3f 0x3f 0x3f */
-    0x109c0002, 0x86400000,   /* mov b32 $r0 $tidx                         thread in the CTA */
-    0x129c0006, 0x86400000,   /* mov b32 $r1 $ctaidx                       CTA in the grid */
-    0x001c000a, 0x64c03c00,   /* mov b32 $r2 c0[0x0]                       out (VA, below 4 GB) */
-    0x011c0012, 0x64c03c00,   /* mov b32 $r4 c0[0x8]                       pattern */
-    0x001c0402, 0xe0c01c00,   /* add b32 $r0 (shl $r1 0x7) $r0             i = ctaid * 128 + tid */
-    0x011c000a, 0xe0c00800,   /* add b32 $r2 (shl $r0 0x2) $r2             &out[i] */
-    0x001c1012, 0xe2002000,   /* xor b32 $r4 $r4 $r0                       pattern ^ i */
-    0xfcfcfcfc, 0x08fcfcfc,   /* sched 0x3f 0x3f 0x3f 0x3f 0x3f 0x3f 0x3f */
-    0x001c0810, 0xe4000000,   /* st b32 wb g[$r2] $r4                      out[i] = pattern ^ i */
-    0x001c003c, 0x18000000,   /* exit */
-};
-#define K_PATTERN_N (sizeof(K_PATTERN) / sizeof(K_PATTERN[0]))
+#include "fixture.h"   /* nvkb_fixture: kepas's NVKB image of kernels/fixture.kas */
 
 void nv_kernel_fixture(const uint32_t **words, uint32_t *n) {
-    *words = K_PATTERN;
-    *n = (uint32_t)K_PATTERN_N;
-}
-
-static uint64_t ptimer_ns(const nv_gpu *g) {
-    uint32_t hi, lo;
-    do {
-        hi = nv_rd32(g, PTIMER_HI);
-        lo = nv_rd32(g, PTIMER_LO);
-    } while (hi != nv_rd32(g, PTIMER_HI));
-    return ((uint64_t)hi << 32) | lo;
+    nv_kbin kb;
+    *words = 0;
+    *n = 0;
+    if (nv_kbin_parse(nvkb_fixture, sizeof nvkb_fixture, &kb) == NV_KBIN_OK) {
+        *words = (const uint32_t *)(const void *)(nvkb_fixture + kb.code_off);
+        *n = kb.code_bytes / 4u;
+    }
 }
 
 /* a QMD field: bits [hi:lo] of the 2048-bit descriptor (open-gpu-doc's MW(hi:lo)), within one word */
@@ -108,38 +82,46 @@ static void mw(uint32_t q[NV_QMD_WORDS], uint32_t hi, uint32_t lo, uint32_t v) {
 }
 
 /* nve4_compute_setup_launch_desc's fields (QMD version 00_06; every other bit 0) */
-void nv_qmd_build(uint32_t q[NV_QMD_WORDS], uint64_t cb0, uint32_t cb0_size, uint64_t sem, uint32_t payload,
-                  uint32_t ctas, uint32_t threads, uint32_t regs) {
+void nv_qmd_fill(uint32_t q[NV_QMD_WORDS], const nv_qmd_args *a) {
     for (uint32_t i = 0; i < NV_QMD_WORDS; i++) q[i] = 0;
     for (uint32_t b = 250; b <= 255; b++)   /* invalidate the texture, shader data, instruction, constant caches */
         mw(q, b, b, 1);
     mw(q, 202, 202, 1);                    /* SEMAPHORE_RELEASE_ENABLE0 */
-    mw(q, 287, 256, 0);                    /* PROGRAM_OFFSET: the kernel starts at CODE_ADDRESS */
+    mw(q, 287, 256, a->program);           /* PROGRAM_OFFSET from CODE_ADDRESS */
     mw(q, 366, 366, 1);                    /* RELEASE_MEMBAR_TYPE: FE_SYSMEMBAR */
     mw(q, 369, 368, 1);                    /* CWD_MEMBAR_TYPE: L1_SYSMEMBAR */
     mw(q, 378, 378, 1);                    /* API_VISIBLE_CALL_LIMIT: NO_CHECK */
-    mw(q, 415, 384, ctas);                 /* CTA_RASTER_WIDTH */
-    mw(q, 431, 416, 1);                    /* CTA_RASTER_HEIGHT */
-    mw(q, 447, 432, 1);                    /* CTA_RASTER_DEPTH */
-    mw(q, 561, 544, 0);                    /* SHARED_MEMORY_SIZE */
-    mw(q, 607, 592, threads);              /* CTA_THREAD_DIMENSION0 */
-    mw(q, 623, 608, 1);
-    mw(q, 639, 624, 1);
+    mw(q, 415, 384, a->grid[0]);           /* CTA_RASTER_WIDTH */
+    mw(q, 431, 416, a->grid[1]);           /* CTA_RASTER_HEIGHT */
+    mw(q, 447, 432, a->grid[2]);           /* CTA_RASTER_DEPTH */
+    mw(q, 561, 544, a->shared);            /* SHARED_MEMORY_SIZE */
+    mw(q, 607, 592, a->block[0]);          /* CTA_THREAD_DIMENSION0 */
+    mw(q, 623, 608, a->block[1]);
+    mw(q, 639, 624, a->block[2]);
     mw(q, 640, 640, 1);                    /* CONSTANT_BUFFER_VALID(0) */
-    mw(q, 671, 669, 1);                    /* L1_CONFIGURATION: 16 KB directly addressable */
-    mw(q, 767, 736, (uint32_t)sem);        /* RELEASE0_ADDRESS */
-    mw(q, 775, 768, (uint32_t)(sem >> 32) & 0xffu);
-    mw(q, 799, 799, 1);                    /* RELEASE0_STRUCTURE_SIZE: ONE_WORD */
-    mw(q, 831, 800, payload);              /* RELEASE0_PAYLOAD */
-    mw(q, 959, 928, (uint32_t)cb0);        /* CONSTANT_BUFFER_ADDR_LOWER(0) */
-    mw(q, 967, 960, (uint32_t)(cb0 >> 32) & 0xffu);
+    /* L1_CONFIGURATION: the smallest split whose directly addressable part holds the shared memory */
+    mw(q, 671, 669, a->shared <= 0x4000u ? 1u : a->shared <= 0x8000u ? 2u : 3u);
+    mw(q, 767, 736, (uint32_t)a->sem);     /* RELEASE0_ADDRESS */
+    mw(q, 775, 768, (uint32_t)(a->sem >> 32) & 0xffu);
+    mw(q, 799, 799, a->four_words ? 0u : 1u);   /* RELEASE0_STRUCTURE_SIZE: FOUR_WORDS 0, ONE_WORD 1 */
+    mw(q, 831, 800, a->payload);           /* RELEASE0_PAYLOAD */
+    mw(q, 959, 928, (uint32_t)a->cb0);     /* CONSTANT_BUFFER_ADDR_LOWER(0) */
+    mw(q, 967, 960, (uint32_t)(a->cb0 >> 32) & 0xffu);
     mw(q, 974, 974, 1);                    /* CONSTANT_BUFFER_INVALIDATE(0) */
-    mw(q, 991, 975, cb0_size);             /* CONSTANT_BUFFER_SIZE(0), bytes */
+    mw(q, 991, 975, a->cb0_size);          /* CONSTANT_BUFFER_SIZE(0), bytes */
     mw(q, 1463, 1440, 0);                  /* SHADER_LOCAL_MEMORY_LOW_SIZE */
     mw(q, 1495, 1472, 0);                  /* SHADER_LOCAL_MEMORY_HIGH_SIZE */
-    mw(q, 1503, 1496, regs);               /* REGISTER_COUNT */
+    mw(q, 1503, 1496, a->regs);            /* REGISTER_COUNT */
     mw(q, 1527, 1504, 0x800);              /* SHADER_LOCAL_MEMORY_CRS_SIZE */
     mw(q, 1535, 1528, 0x30);               /* SASS_VERSION */
+}
+
+/* Phase 4's one-word form (kept: the test pins its fields) */
+void nv_qmd_build(uint32_t q[NV_QMD_WORDS], uint64_t cb0, uint32_t cb0_size, uint64_t sem, uint32_t payload,
+                  uint32_t ctas, uint32_t threads, uint32_t regs) {
+    nv_qmd_args a = { .cb0 = cb0, .cb0_size = cb0_size, .sem = sem, .payload = payload,
+                      .grid = { ctas, 1, 1 }, .block = { threads, 1, 1 }, .regs = regs };
+    nv_qmd_fill(q, &a);
 }
 
 /* nve4_screen_compute_setup's methods, once per channel */
@@ -152,7 +134,7 @@ static uint32_t cp_setup(const nv_kernel *k, uint32_t *w) {
     for (uint32_t i = 0; i < 2; i++) {
         w[n++] = NV_PB_INC(SUBC_CP, CP_MP_TEMP_SIZE(i), 3);
         w[n++] = 0;
-        w[n++] = TLS_PER_MP & ~0x7fffu;
+        w[n++] = NV_TLS_PER_MP & ~0x7fffu;
         w[n++] = 0xff;
     }
     w[n++] = NV_PB_INC(SUBC_CP, CP_LOCAL_BASE, 1);
@@ -177,36 +159,9 @@ static nv_kernel g_kernel[NV_MAX_GPUS];
 
 nv_kernel *nv_kernel_of(const nv_gpu *g) { return &g_kernel[g - g_nv.gpu]; }
 
-/* Launch the fixture on the compute channel of r (nv_gr_golden made it) and check every word.
- * 0 = all K_WORDS words right; k says what happened. */
-int nv_gr_kernel(const nv_gpu *g, nv_grctx *r, nv_kernel *k) {
-    uint32_t q[NV_QMD_WORDS], w[128], n = 0;
-    k->stage = NV_KERNEL_ALLOC;
-    if (!r->ready || !r->cchan) return -1;
-    if (!k->code) {
-        k->code = nv_vram_alloc(g, 0x1000, 0x1000);
-        k->cb0 = nv_vram_alloc(g, 0x100, 0x100);
-        k->qmd = nv_vram_alloc(g, 0x100, 0x100);
-        k->sem = nv_vram_alloc(g, 0x100, 0x100);
-        k->out = nv_vram_alloc(g, K_WORDS * 4u, 0x1000);
-        k->tls = nv_vram_alloc(g, TLS_PER_MP * TLS_MPS, 0x20000);
-        if (!k->code || !k->cb0 || !k->qmd || !k->sem || !k->out || !k->tls) { k->code = 0; return -1; }
-    }
-    k->words = K_WORDS;
-    k->good = k->first_bad = 0;
-    k->seq++;
-    k->stage = NV_KERNEL_UPLOAD;
-    for (uint32_t i = 0; i < K_PATTERN_N; i++) nv_vram_wr32(g, k->code + i * 4u, K_PATTERN[i]);
-    uint64_t out = nv_arena_va(k->out);
-    nv_vram_wr32(g, k->cb0 + 0x0, (uint32_t)out);
-    nv_vram_wr32(g, k->cb0 + 0x4, (uint32_t)(out >> 32));
-    nv_vram_wr32(g, k->cb0 + 0x8, K_PATTERN_XOR);
-    nv_vram_fill(g, k->out, K_WORDS * 4u, 0xdeaddeadu);
-    nv_vram_wr32(g, k->sem, 0);
-    nv_qmd_build(q, nv_arena_va(k->cb0), 0x100, nv_arena_va(k->sem), k->seq, K_CTAS, K_THREADS, K_REGS);
-    for (uint32_t i = 0; i < NV_QMD_WORDS; i++) nv_vram_wr32(g, k->qmd + i * 4u, q[i]);
-
-    k->stage = NV_KERNEL_LAUNCH;
+/* the words before a channel's first launches: the class bound, Mesa's compute setup, once each */
+uint32_t nv_cp_prologue(nv_grctx *r, nv_kernel *k, uint32_t *w) {
+    uint32_t n = 0;
     if (!r->bound_class) {
         w[n++] = NV_PB_INC(SUBC_CP, 0x000, 1);
         w[n++] = 0xa1c0u;
@@ -216,28 +171,46 @@ int nv_gr_kernel(const nv_gpu *g, nv_grctx *r, nv_kernel *k) {
         n += cp_setup(k, w + n);
         k->setup_done = 1;
     }
-    w[n++] = NV_PB_INC(SUBC_CP, CP_LAUNCH_DESC_ADDRESS, 1);
-    w[n++] = (uint32_t)(nv_arena_va(k->qmd) >> 8);
-    w[n++] = NV_PB_INC(SUBC_CP, CP_LAUNCH, 1);
-    w[n++] = 3;
-    w[n++] = NV_PB_INC(SUBC_CP, CP_SERIALIZE, 1);
-    w[n++] = 0;
-    uint64_t t0 = ptimer_ns(g);
-    if (nv_chan_push(g, r->cchan, w, n) != 0 || nv_chan_kick(g, r->cchan) != 0) return -1;
+    return n;
+}
 
-    k->stage = NV_KERNEL_WAIT;
-    if (nv_vram_wait(g, k->sem, k->seq, 2000000, &k->sem_seen) != 0) return -1;
-    k->ns = ptimer_ns(g) - t0;
-
-    k->stage = NV_KERNEL_CHECK;
-    for (uint32_t i = 0; i < K_WORDS; i++) {
+/* Run the fixture on the compute channel of r (nv_gr_golden made it), `launches` times in one kick, and
+ * check every word. 0 = all NV_FIXTURE_WORDS words right; k says what happened. */
+int nv_gr_kernel_n(const nv_gpu *g, nv_grctx *r, nv_kernel *k, uint32_t launches, nv_klaunch *l) {
+    k->stage = NV_KERNEL_ALLOC;
+    if (!r->ready || !r->cchan) return -1;
+    if (nv_kernel_ready(g, k) != 0) return -1;
+    k->stage = NV_KERNEL_UPLOAD;
+    if (k->fixture.gen != k->gen && nv_kmod_load(g, k, &k->fixture, nvkb_fixture, sizeof nvkb_fixture) != NV_KBIN_OK)
+        return -1;
+    k->words = NV_FIXTURE_WORDS;
+    k->good = k->first_bad = 0;
+    nv_vram_fill(g, k->out, NV_FIXTURE_WORDS * 4u, 0xdeaddeadu);
+    for (uint32_t i = 0; i < sizeof *l; i++) ((uint8_t *)l)[i] = 0;
+    l->grid[0] = K_CTAS;
+    l->grid[1] = l->grid[2] = 1;
+    l->arg[0] = nv_arena_va(k->out);
+    l->arg[1] = K_PATTERN_XOR;
+    l->nargs = 2;
+    l->launches = launches;
+    int rc = nv_kmod_launch(g, r, k, &k->fixture, l);
+    k->stage = l->stage;
+    k->sem_seen = l->sem_seen;
+    k->ns = l->ns;
+    if (rc) return -1;
+    for (uint32_t i = 0; i < NV_FIXTURE_WORDS; i++) {
         uint32_t v = nv_vram_rd32(g, k->out + i * 4u);
         if (v == (K_PATTERN_XOR ^ i)) k->good++;
         else if (k->good == i) { k->first_bad = i; k->bad_val = v; }
     }
-    if (k->good != K_WORDS) return -1;
+    if (k->good != NV_FIXTURE_WORDS) return -1;
     k->stage = NV_KERNEL_OK;
     return 0;
+}
+
+int nv_gr_kernel(const nv_gpu *g, nv_grctx *r, nv_kernel *k) {
+    nv_klaunch l;
+    return nv_gr_kernel_n(g, r, k, 1, &l);
 }
 
 static void hx(const char *s, uint64_t v, int digits) {
@@ -246,14 +219,35 @@ static void hx(const char *s, uint64_t v, int digits) {
     nv_put_hex(v, digits);
 }
 
-void nv_cmd_kernel(int die) {
+/* each launch's release timestamp, and the steps between them (the die's own clock) */
+void nv_put_launch_times(const nv_klaunch *l) {
+    if (l->launches < 2) return;
+    nv_puts("    release timestamps (GPU ns) ");
+    for (uint32_t j = 0; j < l->launches; j++) {
+        nv_puts(j ? " +" : "");
+        nv_put_dec(j ? l->ts[j] - l->ts[j - 1] : l->ts[0] & 0xffffffu);
+    }
+    if (l->ts[0] && l->ts[l->launches - 1] > l->ts[0]) {
+        nv_puts("\r\n    launch to launch ");
+        nv_put_dec((l->ts[l->launches - 1] - l->ts[0]) / (l->launches - 1u));
+        nv_puts(" ns (mean of ");
+        nv_put_dec(l->launches - 1u);
+        nv_puts(")");
+    } else {
+        nv_puts("\r\n    no timestamps in the releases");
+    }
+    nv_puts("\r\n");
+}
+
+void nv_cmd_kernel(int die, uint32_t launches) {
     const nv_gpu *g = &g_nv.gpu[die];
     nv_grctx *r = nv_grctx_of(g);
     nv_kernel *k = nv_kernel_of(g);
+    nv_klaunch l;
     if (!nv_chip_ok(g, 0)) { nv_puts("  gpu: BAR0 not reachable\r\n"); return; }
     if (!r->ready) { nv_puts("  gpu: no compute channel: run gpu gr N ctx first\r\n"); return; }
     nv_pramin_forget(g);
-    int rc = nv_gr_kernel(g, r, k);
+    int rc = nv_gr_kernel_n(g, r, k, launches, &l);
     if (k->code) {
         hx("    code at VA ", nv_arena_va(k->code), 10);
         hx(", QMD at VA ", nv_arena_va(k->qmd), 10);
@@ -261,7 +255,10 @@ void nv_cmd_kernel(int die) {
         nv_puts("\r\n");
     }
     if (k->stage >= NV_KERNEL_CHECK) {
-        nv_puts("    grid done (QMD release semaphore) ");
+        nv_puts("    ");
+        nv_put_dec(launches);
+        nv_puts(launches == 1 ? " launch" : " launches");
+        nv_puts(", the last release ");
         nv_put_dec(k->ns / 1000u);
         nv_puts(" us after the kick; ");
         nv_put_dec(k->good);
@@ -273,6 +270,7 @@ void nv_cmd_kernel(int die) {
             hx("] = ", k->bad_val, 8);
         }
         nv_puts("\r\n");
+        nv_put_launch_times(&l);
     } else if (k->stage == NV_KERNEL_WAIT) {
         hx("    the grid never finished: release semaphore ", k->sem_seen, 8);
         hx(" (wanted ", k->seq, 8);

@@ -15,6 +15,7 @@
 
 static uint32_t g_win[NV_MAX_GPUS];     /* PRAMIN base last written per die; 0xffffffff = unknown */
 static uint64_t g_next[NV_MAX_GPUS];    /* next free arena byte per die; 0 = not reset yet */
+static uint32_t g_gen[NV_MAX_GPUS];     /* arena resets so far: what was allocated before one is gone */
 
 static int die_of(const nv_gpu *g) { return (int)(g - g_nv.gpu); }
 
@@ -45,8 +46,11 @@ int nv_bar_flush(const nv_gpu *g) {
 
 void nv_arena_reset(const nv_gpu *g) {
     g_next[die_of(g)] = NV_ARENA_BASE;
+    g_gen[die_of(g)]++;
     nv_pramin_forget(g);
 }
+
+uint32_t nv_arena_gen(const nv_gpu *g) { return g_gen[die_of(g)]; }
 
 uint64_t nv_arena_used(const nv_gpu *g) {
     uint64_t n = g_next[die_of(g)];

@@ -19,16 +19,18 @@
  *     whose pagepool, bundle and attribute buffers map in the channel's VM. Otherwise the methods
  *     are consumed with no effect, as on the die before 4.1.
  *   - LAUNCH (0x2bc = 3) with the compute channel's context good: the QMD at LAUNCH_DESC_ADDRESS << 8 is
- *     read through the channel's VM; the code at CODE_ADDRESS + PROGRAM_OFFSET must be the fixture
- *     (words kept here, a copy of the driver's), local memory (TEMP) set, constant buffer 0 valid and
- *     mapped, at least 5 registers; then the fixture's contract runs for every CTA and thread of the
- *     QMD (out[ctaid * 128 + tid] = c0[8] ^ that index, out at c0[0]) and release 0 writes its
- *     payload if enabled. Anything missing: nothing runs (launch_err says why).
+ *     read through the channel's VM; code mapped at CODE_ADDRESS + PROGRAM_OFFSET, local memory (TEMP)
+ *     set, constant buffer 0 valid and mapped, registers and a grid given, the shared memory within the
+ *     QMD's L1 split; then the grid runs on the functional SM (fake_sm.c: the code's own words, with
+ *     the QMD's registers, shared size, CTA shape and cb0) and release 0 writes its payload, or its
+ *     four-word report (payload, 0, a timestamp that grows with the work). Anything missing or a fault
+ *     in the grid: nothing is released (launch_err says why, sm the fault).
  */
 
 #pragma once
 
 #include <stdint.h>
+#include "fake_sm.h"
 
 #define FP_GPC 5
 
@@ -54,7 +56,9 @@ typedef struct {
     uint64_t code_va, temp_va, desc_va;
     uint32_t temp_size, fw_0248;
     int      launches, launch_err, ran_threads;
-    int      bad_index;         /* >= 0: that thread writes a wrong word */
+    fake_sm_result sm;          /* the last grid's run */
+    uint64_t clock;             /* the timestamp four-word releases carry */
+    int      bad_index;         /* >= 0: that global store (in run order, per launch) writes a wrong word */
     int      no_writes;         /* the grid runs and releases but writes nothing */
 } fake_pgraph_t;
 
