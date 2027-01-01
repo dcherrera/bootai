@@ -511,6 +511,7 @@ typedef struct {
     uint64_t arg[NVKB_MAX_PARAMS];        /* one per parameter, in the image's order (u64: a GPU VA) */
     uint32_t nargs, launches;             /* launches: 1..NV_KLAUNCH_MAX in one kick, one after another */
     uint32_t timeout_us;                  /* 0 = 2 s */
+    int      one_word;                    /* releases of one word (payload only): no timestamps */
     int      stage;
     uint32_t sem_seen;
     uint64_t ns;                          /* host PTIMER: the kick to the last launch's release */
@@ -528,6 +529,7 @@ typedef struct {
     uint64_t cb0, sem;
     uint32_t cb0_size, payload, grid[3], block[3], regs, shared, program, four_words;
 } nv_qmd_args;
+uint64_t    nv_ptimer_ns(const nv_gpu *g);
 int         nv_kbin_parse(const uint8_t *b, uint32_t n, nv_kbin *k);   /* NV_KBIN_* */
 const char *nv_kbin_why(int rc);
 int         nv_kernel_ready(const nv_gpu *g, nv_kernel *k);             /* its VRAM; 0 ok */
@@ -540,9 +542,9 @@ void        nv_qmd_fill(uint32_t q[NV_QMD_WORDS], const nv_qmd_args *a);
 void        nv_qmd_build(uint32_t q[NV_QMD_WORDS], uint64_t cb0, uint32_t cb0_size, uint64_t sem, uint32_t payload,
                          uint32_t ctas, uint32_t threads, uint32_t regs);
 int         nv_gr_kernel(const nv_gpu *g, nv_grctx *r, nv_kernel *k);
-int         nv_gr_kernel_n(const nv_gpu *g, nv_grctx *r, nv_kernel *k, uint32_t launches, nv_klaunch *l);
+int         nv_gr_kernel_n(const nv_gpu *g, nv_grctx *r, nv_kernel *k, uint32_t launches, int one_word, nv_klaunch *l);
 void        nv_put_launch_times(const nv_klaunch *l);
-void        nv_cmd_kernel(int die, uint32_t launches);
+void        nv_cmd_kernel(int die, uint32_t launches, int one_word);
 void     nv_cmd_fifo(int die, const char *op);
 
 /* ---- printing helpers (nv_cmd.c) ---- */

@@ -296,7 +296,12 @@ static void launch(uint64_t inst) {
         .regs = q[46] >> 24, .shared = q[17] & 0x3ffffu,
         .cb0_va = ((uint64_t)(q[30] & 0xffu) << 32) | q[29], .cb0_size = q[30] >> 15,
     };
-    if (!(q[20] & 1u) || !l.cb0_size || vread(inst, l.cb0_va, &w)) { fake_pgraph.launch_err = FL_NO_CB0; return; }
+    /* the die trapped LAUNCH (GR intr bit 21, 0x400704 = LAUNCH) on a cb0 size of 16 bytes; Mesa's
+     * sizes are all multiples of 256 [inferred: the rule is 256-byte units] */
+    if (!(q[20] & 1u) || !l.cb0_size || (l.cb0_size & 0xffu) || vread(inst, l.cb0_va, &w)) {
+        fake_pgraph.launch_err = FL_NO_CB0;
+        return;
+    }
     if (!l.regs) { fake_pgraph.launch_err = FL_REGS; return; }
     if (!l.grid[0] || !l.grid[1] || !l.grid[2] || !l.block[0] || !l.block[1] || !l.block[2]) {
         fake_pgraph.launch_err = FL_GRID;

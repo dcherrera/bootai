@@ -176,7 +176,7 @@ uint32_t nv_cp_prologue(nv_grctx *r, nv_kernel *k, uint32_t *w) {
 
 /* Run the fixture on the compute channel of r (nv_gr_golden made it), `launches` times in one kick, and
  * check every word. 0 = all NV_FIXTURE_WORDS words right; k says what happened. */
-int nv_gr_kernel_n(const nv_gpu *g, nv_grctx *r, nv_kernel *k, uint32_t launches, nv_klaunch *l) {
+int nv_gr_kernel_n(const nv_gpu *g, nv_grctx *r, nv_kernel *k, uint32_t launches, int one_word, nv_klaunch *l) {
     k->stage = NV_KERNEL_ALLOC;
     if (!r->ready || !r->cchan) return -1;
     if (nv_kernel_ready(g, k) != 0) return -1;
@@ -193,6 +193,7 @@ int nv_gr_kernel_n(const nv_gpu *g, nv_grctx *r, nv_kernel *k, uint32_t launches
     l->arg[1] = K_PATTERN_XOR;
     l->nargs = 2;
     l->launches = launches;
+    l->one_word = one_word;
     int rc = nv_kmod_launch(g, r, k, &k->fixture, l);
     k->stage = l->stage;
     k->sem_seen = l->sem_seen;
@@ -210,7 +211,7 @@ int nv_gr_kernel_n(const nv_gpu *g, nv_grctx *r, nv_kernel *k, uint32_t launches
 
 int nv_gr_kernel(const nv_gpu *g, nv_grctx *r, nv_kernel *k) {
     nv_klaunch l;
-    return nv_gr_kernel_n(g, r, k, 1, &l);
+    return nv_gr_kernel_n(g, r, k, 1, 0, &l);
 }
 
 static void hx(const char *s, uint64_t v, int digits) {
@@ -239,7 +240,7 @@ void nv_put_launch_times(const nv_klaunch *l) {
     nv_puts("\r\n");
 }
 
-void nv_cmd_kernel(int die, uint32_t launches) {
+void nv_cmd_kernel(int die, uint32_t launches, int one_word) {
     const nv_gpu *g = &g_nv.gpu[die];
     nv_grctx *r = nv_grctx_of(g);
     nv_kernel *k = nv_kernel_of(g);
@@ -247,7 +248,7 @@ void nv_cmd_kernel(int die, uint32_t launches) {
     if (!nv_chip_ok(g, 0)) { nv_puts("  gpu: BAR0 not reachable\r\n"); return; }
     if (!r->ready) { nv_puts("  gpu: no compute channel: run gpu gr N ctx first\r\n"); return; }
     nv_pramin_forget(g);
-    int rc = nv_gr_kernel_n(g, r, k, launches, &l);
+    int rc = nv_gr_kernel_n(g, r, k, launches, one_word, &l);
     if (k->code) {
         hx("    code at VA ", nv_arena_va(k->code), 10);
         hx(", QMD at VA ", nv_arena_va(k->qmd), 10);

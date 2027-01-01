@@ -140,7 +140,7 @@ int nv_kmod_load(const nv_gpu *g, nv_kernel *k, nv_kmod *m, const uint8_t *b, ui
     m->gen = 0;
     if (rc) return rc;
     if (nv_kernel_ready(g, k) || kb.code_bytes > NV_CODE_BYTES - k->code_used) return NV_KBIN_NOMEM;
-    uint64_t cb0 = nv_vram_alloc(g, kb.cb0_bytes, 0x100);
+    uint64_t cb0 = nv_vram_alloc(g, (kb.cb0_bytes + 0xffu) & ~0xffu, 0x100);
     if (!cb0) return NV_KBIN_NOMEM;
     for (uint32_t i = 0; i < kb.code_bytes; i += 4u) nv_vram_wr32(g, k->code + k->code_used + i, rd32(b, kb.code_off + i));
     for (uint32_t i = 0; i < kb.const_bytes; i += 4u) nv_vram_wr32(g, cb0 + kb.const_cb0 + i, rd32(b, kb.const_off + i));
@@ -152,7 +152,7 @@ int nv_kmod_load(const nv_gpu *g, nv_kernel *k, nv_kmod *m, const uint8_t *b, ui
     return NV_KBIN_OK;
 }
 
-static uint64_t ptimer_ns(const nv_gpu *g) {
+uint64_t nv_ptimer_ns(const nv_gpu *g) {
     uint32_t hi, lo;
     do {
         hi = nv_rd32(g, PTIMER_HI);
@@ -183,8 +183,9 @@ int nv_kmod_launch(const nv_gpu *g, nv_grctx *r, nv_kernel *k, const nv_kmod *m,
     k->seq += l->launches;
     for (uint32_t j = 0; j < l->launches; j++) {
         nv_qmd_args a = {
-            .cb0 = nv_arena_va(m->cb0), .cb0_size = kb->cb0_bytes,
-            .sem = nv_arena_va(k->sem + 16u * j), .payload = first + j, .four_words = 1,
+            /* the QMD's cb size in 256-byte units' worth (a 16-byte size trapped LAUNCH on the die) */
+            .cb0 = nv_arena_va(m->cb0), .cb0_size = (kb->cb0_bytes + 0xffu) & ~0xffu,
+            .sem = nv_arena_va(k->sem + 16u * j), .payload = first + j, .four_words = !l->one_word,
             .grid = { l->grid[0], l->grid[1], l->grid[2] },
             .block = { kb->block[0], kb->block[1], kb->block[2] },
             .regs = kb->regs, .shared = kb->shared, .program = m->code_at,
@@ -204,15 +205,15 @@ int nv_kmod_launch(const nv_gpu *g, nv_grctx *r, nv_kernel *k, const nv_kmod *m,
         w[n++] = NV_PB_INC(SUBC_CP, CP_SERIALIZE, 1);
         w[n++] = 0;
     }
-    uint64_t t0 = ptimer_ns(g);
+    uint64_t t0 = nv_ptimer_ns(g);
     if (nv_chan_push(g, r->cchan, w, n) != 0 || nv_chan_kick(g, r->cchan) != 0) return -1;
 
     l->stage = NV_KERNEL_WAIT;
     uint64_t last = k->sem + 16u * (l->launches - 1u);
     if (nv_vram_wait(g, last, first + l->launches - 1u, l->timeout_us ? l->timeout_us : 2000000u, &l->sem_seen) != 0)
         return -1;
-    l->ns = ptimer_ns(g) - t0;
-    for (uint32_t j = 0; j < l->launches; j++)
+    l->ns = nv_ptimer_ns(g) - t0;
+    for (uint32_t j = 0; j < l->launches && !l->one_word; j++)
         l->ts[j] = (uint64_t)nv_vram_rd32(g, k->sem + 16u * j + 12u) << 32 | nv_vram_rd32(g, k->sem + 16u * j + 8u);
     l->stage = NV_KERNEL_CHECK;
     return 0;
