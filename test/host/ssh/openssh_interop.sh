@@ -2,6 +2,9 @@
 # openssh_interop.sh — BootAI's SSH core (host build) against the stock OpenSSH client.
 # ssh plan 2.4 / 3.4: auth, exec, exit status, blocked commands, big output, the shell,
 # and refusals: a wrong key, a wrong cipher / kex / host key algorithm, a changed host key.
+# Key exchange: stock settings negotiate mlkem768x25519-sha256 with no post-quantum warning; a
+# client limited to curve25519-sha256 still connects. (OpenSSH warns only when KexAlgorithms is not set
+# and the server offers no post-quantum kex, so the first run keeps the defaults.)
 #
 #   test/host/ssh/openssh_interop.sh build/test/ssh_host_server
 #
@@ -39,23 +42,32 @@ stop_server() {
     SRV_PID=0
 }
 
+# WARN: ssh's WarnWeakCrypto option; the first runs leave it at the default to catch the warning.
+WARN=no
 # run KEY STRICT [ssh options...] -- command ; stdout -> $D/out, stderr -> $D/err, sets rc
 run() {
     key="$1"; strict="$2"; shift 2
     ssh -F /dev/null -o UserKnownHostsFile="$D/known_hosts" -o StrictHostKeyChecking="$strict" \
         -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=10 \
-        -o WarnWeakCrypto=no -i "$D/$key" -p "$PORT" "$@" >"$D/out" 2>"$D/err" </dev/null
+        -o WarnWeakCrypto="$WARN" -i "$D/$key" -p "$PORT" "$@" >"$D/out" 2>"$D/err" </dev/null
     rc=$?
 }
 
-start_server 13
+start_server 14
 
+WARN=yes
 run id_good accept-new -vvv bootai@127.0.0.1 meminfo
 if [ $rc -eq 0 ] && grep -q "Memory: 8192 MB" "$D/out"; then ok "exec meminfo (exit 0, output)"; else fail "exec meminfo rc=$rc"; cat "$D/err" | tail -20; fi
-grep -q "kex: algorithm: curve25519-sha256" "$D/err" && ok "negotiated curve25519-sha256" || fail "kex algorithm"
+grep -q "kex: algorithm: mlkem768x25519-sha256" "$D/err" && ok "negotiated mlkem768x25519-sha256 (OpenSSH defaults)" || fail "kex algorithm"
+grep -q "store now, decrypt later" "$D/err" && fail "OpenSSH warned: not post-quantum" || ok "no post-quantum warning"
+grep -q "ssh: keys set (mlkem768x25519-sha256" "$D/server.log" && ok "server logged the hybrid kex" || fail "server kex log"
 grep -q "host key algorithm: ssh-ed25519" "$D/err" && ok "negotiated ssh-ed25519 host key" || fail "host key algorithm"
 grep -q "cipher: chacha20-poly1305@openssh.com" "$D/err" && ok "negotiated chacha20-poly1305@openssh.com" || fail "cipher"
 grep -qi "strict KEX" "$D/err" && ok "strict KEX in use" || fail "strict KEX"
+
+run id_good yes -vvv -o KexAlgorithms=curve25519-sha256 bootai@127.0.0.1 meminfo
+[ $rc -eq 0 ] && grep -q "kex: algorithm: curve25519-sha256" "$D/err" && ok "curve25519-sha256 still works for older clients" || fail "curve25519 fallback rc=$rc"
+WARN=no
 
 run id_good yes bootai@127.0.0.1 echo hello over ssh
 [ $rc -eq 0 ] && grep -q "hello over ssh" "$D/out" && ok "exec echo, host key pinned (StrictHostKeyChecking=yes)" || fail "exec echo rc=$rc"
@@ -91,7 +103,7 @@ grep -q "key not authorized" "$D/server.log" && ok "server logged the refused ke
 run id_good yes -o Ciphers=aes128-ctr bootai@127.0.0.1 meminfo
 [ $rc -eq 255 ] && grep -qi "no matching cipher" "$D/err" && ok "other cipher refused" || fail "cipher rc=$rc"
 
-run id_good yes -o KexAlgorithms=ecdh-sha2-nistp256 bootai@127.0.0.1 meminfo
+run id_good yes -o KexAlgorithms=ecdh-sha2-nistp256,sntrup761x25519-sha512 bootai@127.0.0.1 meminfo
 [ $rc -eq 255 ] && grep -qi "no matching key exchange" "$D/err" && ok "other kex refused" || fail "kex rc=$rc"
 
 run id_good no -o HostKeyAlgorithms=ecdsa-sha2-nistp256 bootai@127.0.0.1 meminfo

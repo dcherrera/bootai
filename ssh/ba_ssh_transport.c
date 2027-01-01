@@ -1,6 +1,6 @@
 /*
  * ba_ssh_transport.c — SSH transport (RFC 4253): identification, binary packets,
- * curve25519-sha256 key exchange with strict KEX, NEWKEYS and key derivation.
+ * mlkem768x25519-sha256 or curve25519-sha256 key exchange with strict KEX, NEWKEYS and key derivation.
  */
 
 #include "ssh/ba_ssh.h"
@@ -8,10 +8,14 @@
 #include "efi/ba_sha256.h"
 #include "efi/crypto/monocypher.h"
 #include "efi/crypto/monocypher-ed25519.h"
+#include "efi/crypto/ba_mlkem.h"
 
 #define SERVER_ID "SSH-2.0-BootAI_SSH_1"
 
-#define KEX_ALG     "curve25519-sha256"
+#define KEX_MLKEM   "mlkem768x25519-sha256"   /* ML-KEM-768 + X25519, SHA-256 (OpenSSH 9.9+ default) */
+#define KEX_C25519  "curve25519-sha256"       /* RFC 8731, for clients without the hybrid */
+#define MLKEM_PK    MLKEM768_PUBLICKEYBYTES   /* 1184 */
+#define MLKEM_CT    MLKEM768_CIPHERTEXTBYTES  /* 1088 */
 #define KEX_STRICT_S "kex-strict-s-v00@openssh.com"
 #define KEX_STRICT_C "kex-strict-c-v00@openssh.com"
 #define HOSTKEY_ALG "ssh-ed25519"
@@ -130,7 +134,7 @@ static int build_kexinit(ba_ssh *s) {
     ba_wr_init(&w, s->i_s, sizeof(s->i_s));
     ba_wr_u8(&w, SSH_MSG_KEXINIT);
     ba_wr_raw(&w, cookie, 16);
-    ba_wr_cstr(&w, KEX_ALG "," KEX_STRICT_S);
+    ba_wr_cstr(&w, KEX_MLKEM "," KEX_C25519 "," KEX_STRICT_S);
     ba_wr_cstr(&w, HOSTKEY_ALG);
     ba_wr_cstr(&w, CIPHER_ALG);
     ba_wr_cstr(&w, CIPHER_ALG);
@@ -161,8 +165,17 @@ static void on_kexinit(ba_ssh *s, const uint8_t *p, size_t n, uint32_t seq) {
     ba_rd_u32(&r);
     if (!ba_rd_done(&r)) { ba_ssh_disconnect(s, SSH_DISCONNECT_PROTOCOL_ERROR, "bad KEXINIT"); return; }
 
+    /* RFC 4253 §7.1: the first algorithm on the client's list that the server also supports. */
+    int kex = 0;
+    size_t pos = 0, nl;
+    const uint8_t *nm;
+    while (!kex && ba_namelist_next(l[0], ln[0], &pos, &nm, &nl)) {
+        if (ba_str_is(nm, nl, KEX_MLKEM)) kex = BA_SSH_KEX_MLKEM768X25519;
+        else if (ba_str_is(nm, nl, KEX_C25519)) kex = BA_SSH_KEX_CURVE25519;
+    }
+
     const char *fail = 0;
-    if (!ba_namelist_has(l[0], ln[0], KEX_ALG)) fail = "no common kex (curve25519-sha256)";
+    if (!kex) fail = "no common kex (mlkem768x25519-sha256, curve25519-sha256)";
     else if (!ba_namelist_has(l[0], ln[0], KEX_STRICT_C)) fail = "client lacks strict KEX (kex-strict-c-v00)";
     else if (!ba_namelist_has(l[1], ln[1], HOSTKEY_ALG)) fail = "no common host key (ssh-ed25519)";
     else if (!ba_namelist_has(l[2], ln[2], CIPHER_ALG) || !ba_namelist_has(l[3], ln[3], CIPHER_ALG))
@@ -174,6 +187,7 @@ static void on_kexinit(ba_ssh *s, const uint8_t *p, size_t n, uint32_t seq) {
 
     for (size_t i = 0; i < n; i++) s->i_c[i] = p[i];
     s->i_c_len = n;
+    s->kex = kex;
     s->state = BA_SSH_KEX_ECDH;
 }
 
@@ -201,21 +215,58 @@ static void derive(const uint8_t *kmp, size_t kmp_len, const uint8_t hash[32],
     crypto_wipe(&h, sizeof(h));
 }
 
+/*
+ * KEX_ECDH_INIT (curve25519-sha256) or KEX_HYBRID_INIT (mlkem768x25519-sha256), both message 30:
+ *   curve25519:  Q_C = X25519 key (32);  Q_S = X25519 key;  K = mpint(X25519 secret)   (RFC 8731)
+ *   mlkem768x25519 (draft-ietf-sshm-mlkem-hybrid-kex, OpenSSH kexmlkem768x25519.c):
+ *                Q_C = ML-KEM-768 encapsulation key (1184) || X25519 key (32)
+ *                Q_S = ML-KEM ciphertext (1088) || X25519 key (32)
+ *                K   = string(SHA-256(ML-KEM secret || X25519 secret))
+ * The exchange hash and key derivation then take K's encoding as is.
+ */
 static void on_ecdh_init(ba_ssh *s, const uint8_t *p, size_t n) {
+    int pq = s->kex == BA_SSH_KEX_MLKEM768X25519;
+    size_t qc_want = pq ? MLKEM_PK + 32 : 32;
+    size_t qs_len = pq ? MLKEM_CT + 32 : 32;
     ba_rd r;
     uint32_t qn;
     ba_rd_init(&r, p, n);
     ba_rd_u8(&r);
     const uint8_t *q_c = ba_rd_str(&r, &qn);
-    if (!ba_rd_done(&r) || qn != 32) { ba_ssh_disconnect(s, SSH_DISCONNECT_KEY_EXCHANGE_FAILED, "bad ECDH_INIT"); return; }
+    if (!ba_rd_done(&r) || qn != qc_want) {
+        ba_ssh_disconnect(s, SSH_DISCONNECT_KEY_EXCHANGE_FAILED, pq ? "bad KEX_HYBRID_INIT" : "bad ECDH_INIT");
+        return;
+    }
+    const uint8_t *x_c = q_c + (pq ? MLKEM_PK : 0);     /* the client's X25519 key */
 
-    uint8_t eph[32], q_s[32], k[32], hash[32], sig[64];
-    if (s->cfg->random(s->cfg->ctx, eph, 32) != 0) { ba_ssh_drop(s, "no entropy"); return; }
-    crypto_x25519_public_key(q_s, eph);
-    crypto_x25519(k, eph, q_c);
+    uint8_t eph[32], coins[32], k[32], k_pq[32], hash[32], sig[64];
+    uint8_t q_s[MLKEM_CT + 32];
+    if (s->cfg->random(s->cfg->ctx, eph, 32) != 0 || (pq && s->cfg->random(s->cfg->ctx, coins, 32) != 0)) {
+        crypto_wipe(eph, sizeof(eph));
+        ba_ssh_drop(s, "no entropy");
+        return;
+    }
+    crypto_x25519_public_key(q_s + qs_len - 32, eph);
+    crypto_x25519(k, eph, x_c);
     crypto_wipe(eph, sizeof(eph));
     static const uint8_t zero[32];
-    if (crypto_verify32(k, zero) == 0) { ba_ssh_disconnect(s, SSH_DISCONNECT_KEY_EXCHANGE_FAILED, "bad client key"); return; }
+    if (crypto_verify32(k, zero) == 0) {
+        crypto_wipe(coins, sizeof(coins));
+        ba_ssh_disconnect(s, SSH_DISCONNECT_KEY_EXCHANGE_FAILED, "bad client key");
+        return;
+    }
+    if (pq) {
+        /* Encapsulate to the client's key; mlkem-native refuses a key that fails the FIPS 203
+         * §7.2 modulus check. */
+        int rc = ba_mlkem_enc_derand(q_s, k_pq, q_c, coins);
+        crypto_wipe(coins, sizeof(coins));
+        if (rc != 0) {
+            crypto_wipe(k, sizeof(k));
+            crypto_wipe(k_pq, sizeof(k_pq));
+            ba_ssh_disconnect(s, SSH_DISCONNECT_KEY_EXCHANGE_FAILED, "bad client ML-KEM key");
+            return;
+        }
+    }
 
     uint8_t ks[64];
     ba_wr w;
@@ -226,7 +277,20 @@ static void on_ecdh_init(ba_ssh *s, const uint8_t *p, size_t n) {
 
     uint8_t kmp[40];
     ba_wr_init(&w, kmp, sizeof(kmp));
-    ba_wr_mpint(&w, k, 32);
+    if (pq) {
+        uint8_t kh[32];
+        ba_sha256_ctx kc;
+        ba_sha256_init(&kc);
+        ba_sha256_update(&kc, k_pq, 32);
+        ba_sha256_update(&kc, k, 32);
+        ba_sha256_final(&kc, kh);
+        ba_wr_str(&w, kh, 32);
+        crypto_wipe(&kc, sizeof(kc));
+        crypto_wipe(kh, sizeof(kh));
+        crypto_wipe(k_pq, sizeof(k_pq));
+    } else {
+        ba_wr_mpint(&w, k, 32);
+    }
     size_t kmp_len = w.len;
     crypto_wipe(k, sizeof(k));
 
@@ -237,15 +301,15 @@ static void on_ecdh_init(ba_ssh *s, const uint8_t *p, size_t n) {
     h_str(&h, s->i_c, s->i_c_len);
     h_str(&h, s->i_s, s->i_s_len);
     h_str(&h, ks, ks_len);
-    h_str(&h, q_c, 32);
-    h_str(&h, q_s, 32);
+    h_str(&h, q_c, qn);
+    h_str(&h, q_s, qs_len);
     ba_sha256_update(&h, kmp, kmp_len);
     ba_sha256_final(&h, hash);
     for (int i = 0; i < 32; i++) s->session_id[i] = hash[i];   /* first (only) kex */
 
     crypto_ed25519_sign(sig, s->host_sk, hash, 32);
 
-    uint8_t reply[256], sigblob[96];
+    uint8_t reply[MLKEM_CT + 256], sigblob[96];
     ba_wr sw;
     ba_wr_init(&sw, sigblob, sizeof(sigblob));
     ba_wr_cstr(&sw, HOSTKEY_ALG);
@@ -253,7 +317,7 @@ static void on_ecdh_init(ba_ssh *s, const uint8_t *p, size_t n) {
     ba_wr_init(&w, reply, sizeof(reply));
     ba_wr_u8(&w, SSH_MSG_KEX_ECDH_REPLY);
     ba_wr_str(&w, ks, ks_len);
-    ba_wr_str(&w, q_s, 32);
+    ba_wr_str(&w, q_s, qs_len);
     ba_wr_str(&w, sigblob, sw.len);
 
     uint8_t key_out[64];
@@ -281,7 +345,8 @@ static void on_newkeys(ba_ssh *s) {
     s->keys_in = 1;
     s->seq_in = 0;                   /* strict KEX */
     s->state = BA_SSH_SERVICE;
-    ba_ssh_log(s, "ssh: keys set (curve25519-sha256, chacha20-poly1305)", "");
+    ba_ssh_log(s, s->kex == BA_SSH_KEX_MLKEM768X25519 ? "ssh: keys set (" KEX_MLKEM ", chacha20-poly1305)"
+                                                      : "ssh: keys set (" KEX_C25519 ", chacha20-poly1305)", "");
 }
 
 static void on_service(ba_ssh *s, const uint8_t *p, size_t n) {

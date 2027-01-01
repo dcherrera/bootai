@@ -48,6 +48,9 @@ void     ba_put_be32(uint8_t *p, uint32_t v);
 
 /* 1 if the comma-separated list (len bytes) contains name exactly. */
 int ba_namelist_has(const uint8_t *list, size_t len, const char *name);
+/* Walk a comma-separated list in order: sets *name / *nlen to the entry at *pos and moves *pos
+ * past it. Start with *pos = 0; returns 0 once the list is exhausted. */
+int ba_namelist_next(const uint8_t *list, size_t len, size_t *pos, const uint8_t **name, size_t *nlen);
 /* 1 if a[0..an) equals the C string s. */
 int ba_str_is(const uint8_t *a, size_t an, const char *s);
 

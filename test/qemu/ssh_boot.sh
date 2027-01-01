@@ -100,6 +100,21 @@ repl|serve|rng)
         sleep 1
         S id_good accept-new meminfo
         [[ $rc == 0 ]] && grep -q "MB" "$K/out" && ok "exec meminfo" || { fail "exec meminfo rc=$rc"; tail -5 "$K/err"; }
+        # OpenSSH defaults (KexAlgorithms unset, WarnWeakCrypto on): the hybrid kex and no warning
+        ssh -F /dev/null -o UserKnownHostsFile="$K/known_hosts" -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+            -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=20 -v -i "$K/id_good" -p "$SPORT" \
+            bootai@127.0.0.1 version >"$K/out" 2>"$K/err" </dev/null
+        rc=$?
+        [[ $rc == 0 ]] && grep -q "kex: algorithm: mlkem768x25519-sha256" "$K/err" && ok "kex mlkem768x25519-sha256" ||
+            fail "kex rc=$rc $(grep 'kex: algorithm' "$K/err")"
+        grep -q "store now, decrypt later" "$K/err" && fail "OpenSSH warned: not post-quantum" || ok "no post-quantum warning"
+        wait_for "ssh: keys set \(mlkem768x25519-sha256" 5 && ok "BootAI logged the hybrid kex" || fail "no hybrid kex in the serial log"
+        ssh -F /dev/null -o UserKnownHostsFile="$K/known_hosts" -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+            -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=20 -o KexAlgorithms=curve25519-sha256 \
+            -i "$K/id_good" -p "$SPORT" bootai@127.0.0.1 meminfo >"$K/out" 2>"$K/err" </dev/null
+        rc=$?
+        [[ $rc == 0 ]] && grep -q "MB" "$K/out" && wait_for "ssh: keys set \(curve25519-sha256" 5 &&
+            ok "curve25519-sha256 still works for older clients" || fail "curve25519 rc=$rc"
         S id_good yes log 0
         [[ $rc == 0 ]] && grep -q "ssh: listening on port 22" "$K/out" && ok "log 0 returns the boot log" || fail "log rc=$rc"
         S id_good yes chat
