@@ -150,8 +150,9 @@ int ba_netload(const char *spec) {
     if (!m) { free_buf(vbuf, vsize); efi_print_ascii("  netload: model.btw did not load\r\n"); return 0; }
     ba_tokenizer *t = ba_tokenizer_load_buffer(vbuf, vsize);  /* frees vbuf on failure */
     if (!t) { ba_model_free(m); efi_print_ascii("  netload: vocab.btv did not load\r\n"); return 0; }
-    if (ba_tokenizer_vocab_size(t) != m->config.vocab_size) {
-        efi_print_ascii("  netload: vocab size does not match the model\r\n");
+    /* The embedding may be padded past the tokenizer (Qwen: 151936 vs 151665) */
+    if (ba_tokenizer_vocab_size(t) > m->config.vocab_size) {
+        efi_print_ascii("  netload: vocab.btv has more tokens than the model\r\n");
         ba_tokenizer_free(t);
         ba_model_free(m);
         return 0;
