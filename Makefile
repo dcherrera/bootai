@@ -52,7 +52,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-netfetch test-qemu-netload test-qemu-rtl8139 test-ssh-crypto
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-netfetch test-qemu-netload test-qemu-rtl8139 test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -308,6 +308,25 @@ test-ssh-crypto: test/host/ssh/test_ssh_crypto.c $(SSH_CRYPTO_SRC) ssh/ba_chacha
 	mkdir -p build/test
 	cc -std=c11 -Wall -Wextra -Werror -O1 -I . -o build/test/test_ssh_crypto test/host/ssh/test_ssh_crypto.c $(SSH_CRYPTO_SRC)
 	./build/test/test_ssh_crypto
+
+# SSH server core (ssh/): in-process client tests (integrity, auth, kex rules, window, fuzz) and
+# the host server against stock OpenSSH (ssh plan 2.4 / 3.4). UBSan on; ASan where the host has it.
+SSH_CORE_SRC = ssh/ba_ssh_transport.c ssh/ba_ssh_auth.c ssh/ba_ssh_channel.c ssh/ba_ssh_wire.c ssh/ba_ssh_keys.c $(SSH_CRYPTO_SRC)
+SSH_CORE_HDR = ssh/ba_ssh.h ssh/ba_ssh_wire.h ssh/ba_ssh_keys.h ssh/ba_chachapoly_ssh.h
+SSH_SAN ?= -fsanitize=undefined -fno-sanitize-recover=undefined
+test-ssh-session: test/host/ssh/test_ssh_session.c test/host/ssh/ssh_test_client.c test/host/ssh/ssh_test_client.h $(SSH_CORE_SRC) $(SSH_CORE_HDR)
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o build/test/test_ssh_session test/host/ssh/test_ssh_session.c test/host/ssh/ssh_test_client.c $(SSH_CORE_SRC)
+	./build/test/test_ssh_session
+
+build/test/ssh_host_server: test/host/ssh/ssh_host_server.c $(SSH_CORE_SRC) $(SSH_CORE_HDR)
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o $@ test/host/ssh/ssh_host_server.c $(SSH_CORE_SRC)
+
+test-ssh-openssh: build/test/ssh_host_server
+	test/host/ssh/openssh_interop.sh build/test/ssh_host_server
+
+test-ssh: test-ssh-crypto test-ssh-session test-ssh-openssh
 
 clean:
 	rm -f $(ALL_OBJ) $(PHASE1_OBJ) $(PHASE3_OBJ) $(PHASE4_OBJ) \
