@@ -114,6 +114,10 @@ sem:
 static void method(int c, int subc, uint32_t m, uint32_t d) {
     fake_fifo.last_mthd = m;
     fake_fifo.last_data = d;
+    if (m >= 0x100 && fake_fifo.ccsr_runl[c] == 0 && fake_fifo.klass[c][subc] == 0xa1c0u) {
+        fake_fifo.gr_methods++;
+        return;
+    }
     if (m >= 0x100) {
         if (fake_fifo.klass[c][subc] != 0xa0b5u || fake_fifo.ccsr_runl[c] != 4 || m >= 0x580) { fake_fifo.method_err++; return; }
         ce_reg[c][(m - 0x100) / 4] = d;
@@ -121,7 +125,10 @@ static void method(int c, int subc, uint32_t m, uint32_t d) {
         return;
     }
     switch (m) {
-    case 0x000: fake_fifo.klass[c][subc] = d & 0xFFFFu; break;
+    case 0x000:
+        fake_fifo.klass[c][subc] = d & 0xFFFFu;
+        if (fake_fifo.ccsr_runl[c] == 0) fake_set_reg(0, 0x404200u + (uint32_t)subc * 4u, d & 0xFFFFu);
+        break;
     case 0x010: sem_a[c] = d; break;
     case 0x014: sem_b[c] = d; break;
     case 0x018: sem_c[c] = d; break;
@@ -165,7 +172,8 @@ static int engine_up(uint32_t runl) {
     uint32_t pmc = fake_get_reg(0, NV_PMC_ENABLE);
     if (runl == 4) return (pmc >> 6) & 1u;
     if (runl == 5) return (pmc >> 7) & 1u;
-    return 0;   /* GR (0) needs a context the fake does not have; as on the die, nothing runs */
+    if (runl == 0) return ((pmc >> 12) & 1u) && fake_gr.fecs.ctx_ready;   /* GR: FECS must be up */
+    return 0;
 }
 
 static void run(int c) {

@@ -744,6 +744,11 @@ int nv_cmd(const char *s) {
         nv_cmd_wr(die, (uint32_t)off, (uint32_t)val);
         return 0;
     }
+    if (is(&a, 0, "gr") && die >= 0 && a.n == 3 && (is(&a, 2, "ctx") || is(&a, 2, "compute"))) {
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_grctx(die, is(&a, 2, "compute"));
+        return 0;
+    }
     if (is(&a, 0, "gr") && die >= 0 && (a.n == 2 || is(&a, 2, "on") || is(&a, 2, "off") || is(&a, 2, "reset") || is(&a, 2, "pgob"))) {
         nv_cmd_gr(die, a.n > 2 ? a.w[2] : "");
         return 0;
@@ -819,6 +824,6 @@ int nv_cmd(const char *s) {
             "         gpu wr N OFF VAL | gpu gr N [on|off|reset|pgob] | gpu ring N [start] | gpu falcon N [probe|ctxctl]\r\n"
             "         gpu falcon N dump fecs|gpcI imem|dmem OFF COUNT\r\n"
             "         gpu devinit N [parse|run [trace]] | gpu vram N [test [MB]]\r\n"
-            "         gpu mmu N | gpu fifo N [init|test] | gpu ce N test|vram [MB]\r\n");
+            "         gpu mmu N | gpu fifo N [init|test] | gpu ce N test|vram [MB] | gpu gr N ctx|compute\r\n");
     return -1;
 }

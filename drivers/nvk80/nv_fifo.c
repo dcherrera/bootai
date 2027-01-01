@@ -63,7 +63,7 @@ int nv_fifo_reg(uint32_t off) {
     for (uint32_t i = 0; i < NV_MAX_PBDMA; i++)
         if (off == PBDMA(i, 0x108) || off == PBDMA(i, 0x10c) || off == PBDMA(i, 0x13c) ||
             off == PBDMA(i, 0x148) || off == PBDMA(i, 0x14c)) return 1;
-    return nv_mmu_reg(off) || nv_ce_reg(off);
+    return nv_mmu_reg(off) || nv_ce_reg(off) || nv_gr_reg(off);
 }
 
 /* PTOP's device table (nouveau gk104_top_parse): which engine runs on which runlist */

@@ -33,6 +33,9 @@ Bring-up on a die (in this order; each prints what it read back):
                            PBDMA runs our push buffer (semaphore releases into VRAM, read back)
     gpu ce N test [MB]     the copy engine: host RAM -> VRAM -> VRAM -> host RAM, compared, MB/s
     gpu ce N vram [MB]     every dword of VRAM outside the arena, pattern + inverse, through CE
+    gpu gr N ctx           (after gr N pgob) ctxctl, then FECS saves a channel's context into our buffer
+    gpu gr N compute       that context on GR's runlist, KEPLER_COMPUTE_B bound; inline-to-memory and a
+                           report semaphore are sent (they land only once GR's init lists exist)
 
     gpu devinit N parse    walk the scripts without running them; `make nvk80-nvinit` builds
                            build/nvk80/nvinit, which runs them over a VBIOS file against a register file

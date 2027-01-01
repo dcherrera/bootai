@@ -25,14 +25,16 @@ ctxgf100.c, ctxgf117.c, ctxgf119.c, ctxgk104.c) and ports gf100.c gf100_gr_init_
 the MIT notice. nv_vram.c reads the VRAM size as subdev/fb/ramgf100.c does.
 drivers/nvk80/nv_mmu.c follows subdev/mmu/vmmgf100.c and vmmgk104.c (page tables, join, invalidate) and
 nv_fifo.c follows engine/fifo/{gk104,gk110,gf100}.c, subdev/top/gk104.c and subdev/bar/gf100.c (PBDMA
-init, RAMFC, channel bind, runlists, BAR1); both carry the MIT notice.
+init, RAMFC, channel bind, runlists, BAR1); both carry the MIT notice. nv_gr.c follows the host side of
+engine/gr/ctxgf100.c gf100_grctx_generate and gf100.c gf100_gr_init (GPC MMU, enables) for nouveau's
+own microcode; Mesa's Kepler inline upload gave the inline-to-memory launch value.
 drivers/nvk80/fuc/ holds nouveau's engine/gr/fuc sources (FECS/GPCCS microcode) unchanged, each with
 its own MIT notice; drivers/nvk80/tests/ref/ holds nouveau's generated headers for the byte-compare.
 
 NVIDIA open-gpu-doc (https://github.com/NVIDIA/open-gpu-doc) and nvgpu's hw_ram_gk20a.h (MIT,
 Copyright NVIDIA Corporation): the GPFIFO entry and push-buffer method formats and the host semaphore
-methods (cla06f.h), the copy-engine methods (cla0b5.h) and RAMFC word meanings, used in
-drivers/nvk80/nv_fifo.c and nv_ce.c; no code copied.
+methods (cla06f.h), the copy-engine methods (cla0b5.h), the compute-class methods (cla1c0.h) and RAMFC word meanings,
+used in drivers/nvk80/nv_fifo.c, nv_ce.c and nv_gr.c; no code copied.
 
 envytools, https://github.com/envytools/envytools
 Copyright (C) 2010-2011 Marcelina Kościelnicka
