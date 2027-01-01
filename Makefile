@@ -28,7 +28,7 @@ endif
 EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_tcp_api.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c efi/ba_ap.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c \
             efi/ssh_server.c efi/ba_entropy.c ssh/ba_ssh_transport.c ssh/ba_ssh_auth.c ssh/ba_ssh_channel.c \
             ssh/ba_ssh_wire.c ssh/ba_ssh_keys.c ssh/ba_chachapoly_ssh.c ssh/ba_drbg.c \
-            efi/crypto/monocypher.c efi/crypto/monocypher-ed25519.c
+            efi/crypto/monocypher.c efi/crypto/monocypher-ed25519.c efi/crypto/ba_mlkem.c
 
 # Phase 3: UEFI libc shim (malloc/printf via UEFI Boot Services)
 LIBC_SRC  = efi/uefi_libc.c efi/ba_mem.c
@@ -75,7 +75,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-qemu-ssh
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -379,7 +379,7 @@ test-qemu-rtl8139: all_bootai.efi
 	test/qemu/rtl8139_boot.sh e1000e
 
 # SSH crypto known-answer tests (ssh plan 1.4): SHA-256, X25519, Ed25519, chacha20-poly1305@openssh.com
-SSH_CRYPTO_SRC = ssh/ba_chachapoly_ssh.c efi/ba_sha256.c efi/crypto/monocypher.c efi/crypto/monocypher-ed25519.c
+SSH_CRYPTO_SRC = ssh/ba_chachapoly_ssh.c efi/ba_sha256.c efi/crypto/monocypher.c efi/crypto/monocypher-ed25519.c efi/crypto/ba_mlkem.c
 test-ssh-crypto: test/host/ssh/test_ssh_crypto.c $(SSH_CRYPTO_SRC) ssh/ba_chachapoly_ssh.h
 	mkdir -p build/test
 	cc -std=c11 -Wall -Wextra -Werror -O1 -I . -o build/test/test_ssh_crypto test/host/ssh/test_ssh_crypto.c $(SSH_CRYPTO_SRC)
@@ -402,12 +402,18 @@ build/test/ssh_host_server: test/host/ssh/ssh_host_server.c $(SSH_CORE_SRC) $(SS
 test-ssh-openssh: build/test/ssh_host_server
 	test/host/ssh/openssh_interop.sh build/test/ssh_host_server
 
+# ML-KEM-768 against the NIST ACVP vectors (FIPS 203): keygen, encaps, decaps, key checks
+test-ssh-mlkem: test/host/ssh/test_ssh_mlkem.c test/host/ssh/vectors/mlkem768_acvp.txt efi/ba_sha256.c efi/crypto/ba_mlkem.c efi/crypto/ba_mlkem.h efi/crypto/ba_mlkem_config.h
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o build/test/test_ssh_mlkem test/host/ssh/test_ssh_mlkem.c efi/ba_sha256.c efi/crypto/ba_mlkem.c
+	./build/test/test_ssh_mlkem
+
 test-ssh-drbg: test/host/ssh/test_ssh_drbg.c ssh/ba_drbg.c ssh/ba_drbg.h $(SSH_CRYPTO_SRC)
 	mkdir -p build/test
 	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o build/test/test_ssh_drbg test/host/ssh/test_ssh_drbg.c ssh/ba_drbg.c $(SSH_CRYPTO_SRC)
 	./build/test/test_ssh_drbg
 
-test-ssh: test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh-drbg
+test-ssh: test-ssh-crypto test-ssh-mlkem test-ssh-session test-ssh-openssh test-ssh-drbg
 
 clean:
 	rm -f $(ALL_OBJ) $(PHASE1_OBJ) $(PHASE3_OBJ) $(PHASE4_OBJ) \
