@@ -22,11 +22,14 @@ int g_rtl8111_found = 0;
 static const rtl8111_chip rtl8111_chips[] = {
     { RTL_HWREV_8168E_VL, "RTL8168E-VL", 1, RTL_TXPOLL_GIG,
       RTL_CPCMD_TX_EN | RTL_CPCMD_PCI_MRW | RTL_CPCMD_RX_CSUM | RTL_CPCMD_MACSTAT_DIS,
-      RTL_RXD_LEN_GIG, 1, {0}, RTL_RXCFG_EARLYOFF },
+      RTL_RXD_LEN_GIG, 1, 0, {0}, RTL_RXCFG_EARLYOFF },
+    { RTL_HWREV_8168G, "RTL8168G/8111G", 1, RTL_TXPOLL_GIG,
+      RTL_CPCMD_TX_EN | RTL_CPCMD_PCI_MRW | RTL_CPCMD_RX_CSUM | RTL_CPCMD_MACSTAT_DIS,
+      RTL_RXD_LEN_GIG, 1, 1, {0}, RTL_RXCFG_EARLYOFFV2 },
     { RTL_HWREV_8139CPLUS, "RTL8139C+", 0, RTL_TXPOLL_CP,
       RTL_CPCMD_TX_EN | RTL_CPCMD_RX_EN,
-      RTL_RXD_LEN_CP, 0, {0}, 0 },
-    { 0, "", 0, 0, 0, 0, 0, {0}, 0 }
+      RTL_RXD_LEN_CP, 0, 0, {0}, 0 },
+    { 0, "", 0, 0, 0, 0, 0, 0, {0}, 0 }
 };
 
 int rtl8111_chip_lookup(uint32_t txcfg, rtl8111_chip *out) {
@@ -247,6 +250,40 @@ void rtl8111_wait_link(void) {
 #define RTL_PCI_ATTR_MEMORY      0x0200
 #define RTL_PCI_ATTR_BUS_MASTER  0x0400
 
+#define RTL_PCI_STATUS_CAPLIST   0x10     /* config 0x06 */
+#define RTL_PCI_CAP_PTR          0x34
+#define RTL_PCI_CAP_PCIE         0x10
+#define RTL_PCIE_LNKCTL          0x10     /* from the PCIe capability */
+#define RTL_PCIE_LNKCTL_ASPM     0x0003   /* L0s | L1 */
+#define RTL_PCIE_LNKCTL_CLKPM    0x0100   /* enable clock power management */
+
+int rtl8111_aspm_off(EFI_PCI_IO_PROTOCOL *pci_io, uint16_t *before, uint16_t *after) {
+    uint16_t status = 0;
+    uint8_t  ptr = 0;
+    *before = *after = 0xFFFF;
+    pci_io->Pci.Read(pci_io, EfiPciIoWidthUint16, 0x06, 1, &status);
+    if (!(status & RTL_PCI_STATUS_CAPLIST))
+        return -1;
+    pci_io->Pci.Read(pci_io, EfiPciIoWidthUint8, RTL_PCI_CAP_PTR, 1, &ptr);
+    for (int hops = 0; hops < 48 && ptr >= 0x40; hops++) {
+        uint8_t id = 0, next = 0;
+        ptr &= 0xFC;
+        pci_io->Pci.Read(pci_io, EfiPciIoWidthUint8, ptr, 1, &id);
+        pci_io->Pci.Read(pci_io, EfiPciIoWidthUint8, ptr + 1u, 1, &next);
+        if (id == RTL_PCI_CAP_PCIE) {
+            uint16_t v = 0;
+            pci_io->Pci.Read(pci_io, EfiPciIoWidthUint16, ptr + RTL_PCIE_LNKCTL, 1, &v);
+            *before = v;
+            v = (uint16_t)(v & ~(RTL_PCIE_LNKCTL_ASPM | RTL_PCIE_LNKCTL_CLKPM));
+            pci_io->Pci.Write(pci_io, EfiPciIoWidthUint16, ptr + RTL_PCIE_LNKCTL, 1, &v);
+            pci_io->Pci.Read(pci_io, EfiPciIoWidthUint16, ptr + RTL_PCIE_LNKCTL, 1, after);
+            return 0;
+        }
+        ptr = next;
+    }
+    return -1;
+}
+
 void rtl_print_loc(EFI_PCI_IO_PROTOCOL *pci_io) {
     UINTN seg = 0, bus = 0, dev = 0, func = 0;
     pci_io->GetLocation(pci_io, &seg, &bus, &dev, &func);
@@ -281,6 +318,8 @@ static EFI_STATUS rtl8111_attach(EFI_PCI_IO_PROTOCOL *pci_io, uint16_t device_id
         efi_print_ascii("  rtl8111: reset never completed\r\n");
         return EFI_DEVICE_ERROR;
     }
+    /* ASPM L0s/L1 stalls DMA on many 8168s: off before bus mastering */
+    rtl8111_aspm_off(pci_io, &d->lnkctl_before, &d->lnkctl_after);
     if (pci_io->Attributes(pci_io, 2, RTL_PCI_ATTR_BUS_MASTER, 0) != EFI_SUCCESS) {
         efi_print_ascii("  rtl8111: failed to enable bus master\r\n");
         return EFI_DEVICE_ERROR;
@@ -361,6 +400,13 @@ EFI_STATUS rtl8111_probe(void) {
         efi_print_ascii("\r\n  rtl8111: MAC ");
         rtl_print_mac(g_rtl8111.mac);
         efi_print_ascii("\r\n  rtl8111: reset OK\r\n");
+        if (g_rtl8111.lnkctl_before != 0xFFFF) {
+            efi_print_ascii("  rtl8111: PCIe ASPM off (LnkCtl 0x");
+            rtl_print_hex(g_rtl8111.lnkctl_before, 4);
+            efi_print_ascii(" -> 0x");
+            rtl_print_hex(g_rtl8111.lnkctl_after, 4);
+            efi_print_ascii(")\r\n");
+        }
 
         rtl8111_phy_start();
         if (rtl8111_rings_start() != 0) {

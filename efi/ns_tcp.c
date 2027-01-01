@@ -131,7 +131,8 @@ static int tcp_send_segment(ns_tcp_conn *conn, uint8_t flags,
     /* Data offset (header length / 4) + flags */
     seg[12] = (uint8_t)((hdr_len / 4) << 4);
     seg[13] = flags;
-    /* Window size: advertise actual free space (flow control) */
+    /* Window size: actual free space (flow control), capped at the 16-bit field
+     * by tcp_window(): an empty 64 KiB buffer must not wrap to a zero window */
     uint16_t window = tcp_window(conn);
     seg[14] = (uint8_t)(window >> 8);
     seg[15] = (uint8_t)(window);

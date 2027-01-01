@@ -23,6 +23,7 @@ static const uint8_t MAC_FF[6]   = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
 
 #define TXCFG_8168  0x2F900700u   /* 8168E-VL (XID 2c9) with IFG bits set */
 #define TXCFG_QEMU  0x74800000u   /* QEMU rtl8139 C+ */
+#define TXCFG_8168G 0x4F000F80u   /* 8168G (XID 4c0), as read on a board */
 
 /* ---- chip table ---- */
 
@@ -38,8 +39,14 @@ static void test_chip_lookup(void) {
     CHECK(rtl8111_chip_lookup(TXCFG_QEMU, &c) == 0, "8139C+ found");
     CHECK(c.gig == 0 && c.txpoll == RTL_TXPOLL_CP && c.rx_len_mask == RTL_RXD_LEN_CP &&
           c.rx_stat_shift == 0 && (c.cpcmd & RTL_CPCMD_RX_EN), "8139C+ row");
+    CHECK(c.rxdv_gated == 0, "8139C+ no RXDV gate");
 
-    CHECK(rtl8111_chip_lookup(0x4C000000u, &c) != 0, "8168G refused (not supported yet)");
+    CHECK(rtl8111_chip_lookup(TXCFG_8168G, &c) == 0, "8168G found (TxConfig read on hardware)");
+    CHECK(strcmp(c.name, "RTL8168G/8111G") == 0 && c.gig == 1 && c.txpoll == RTL_TXPOLL_GIG &&
+          c.rx_len_mask == RTL_RXD_LEN_GIG && c.rx_stat_shift == 1, "8168G row");
+    CHECK(c.rxcfg_extra == RTL_RXCFG_EARLYOFFV2 && c.rxdv_gated == 1, "8168G early-off v2 + RXDV gate");
+    CHECK(rtl8111_chip_lookup(TXCFG_8168, &c) == 0 && c.rxdv_gated == 0, "8168E-VL no RXDV gate");
+    CHECK(rtl8111_chip_lookup(0x54000000u, &c) != 0, "8168H refused (not supported yet)");
     CHECK(rtl8111_chip_lookup(0x00000000u, &c) != 0, "hwrev 0 (8169) never matches the sentinel");
 }
 
@@ -100,6 +107,28 @@ static void test_probe_qemu(void) {
     CHECK(strstr(fake_console(), "RTL8139C+ XID 748, MMIO bar 1") != NULL, "probe line XID 748");
 }
 
+/* PCIe ASPM L0s/L1 + clock PM off on the NIC, other Link Control bits kept; no capability list: untouched */
+static void test_aspm(void) {
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_8168);
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS, "8168 probes with a PCIe capability");
+    uint16_t v;
+    memcpy(&v, &chip_a.cfg[0x80], 2);
+    CHECK(v == 0x0040, "LnkCtl: ASPM and clock PM cleared, common clock kept");
+    CHECK(strstr(fake_console(), "PCIe ASPM off (LnkCtl 0x0143 -> 0x0040)") != NULL, "ASPM line");
+
+    fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_8168);
+    chip_a.cfg[0x41] = 0x40;                    /* PM cap points at itself: a loop */
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS && strstr(fake_console(), "ASPM") == NULL,
+          "looping capability list ends, nothing written");
+    memcpy(&v, &chip_a.cfg[0x80], 2);
+    CHECK(v == 0x0143, "looping list: LnkCtl untouched");
+
+    fake_init(&chip_a, 0x10EC, 0x8139, TXCFG_QEMU, MAC_QEMU);
+    fake_set_bars(&chip_a, 0xC001, 0xFEBD1000, 0, 0);
+    CHECK(probe_one(&chip_a) == EFI_SUCCESS && strstr(fake_console(), "ASPM") == NULL,
+          "no capability list (8139C+): no ASPM line");
+}
+
 static void test_probe_io_only(void) {
     fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_8168);
     fake_set_bars(&chip_a, 0xE001, 0, 0, 0);
@@ -120,8 +149,8 @@ static void test_probe_refusals(void) {
     CHECK(fake_event_index(&chip_a, EV_BUSMASTER_ON) < 0, "no bus master after failed reset");
     CHECK(strstr(fake_console(), "reset never completed") != NULL, "reset timeout message");
 
-    fake_init(&chip_a, 0x10EC, 0x8168, 0x4C000000u, MAC_8168);
-    CHECK(probe_one(&chip_a) != EFI_SUCCESS && strstr(fake_console(), "TxConfig 0x4c000000") != NULL,
+    fake_init(&chip_a, 0x10EC, 0x8168, 0x54000000u, MAC_8168);
+    CHECK(probe_one(&chip_a) != EFI_SUCCESS && strstr(fake_console(), "TxConfig 0x54000000") != NULL,
           "unknown chip refused with its TxConfig");
 
     fake_init(&chip_a, 0x10EC, 0x8168, TXCFG_8168, MAC_FF);
@@ -150,6 +179,7 @@ int main(void) {
     test_pick_bar();
     test_probe_8168();
     test_probe_qemu();
+    test_aspm();
     test_probe_io_only();
     test_probe_refusals();
     test_probe_second_nic();

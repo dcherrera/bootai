@@ -97,6 +97,8 @@ int rtl8111_rings_start(void) {
     rtl_wr32(RTL_RXDESC_LO, (uint32_t)d->rx.desc_dma.paddr);
     rtl_wr32(RTL_TXDESC_HI, (uint32_t)(d->tx.desc_dma.paddr >> 32));
     rtl_wr32(RTL_TXDESC_LO, (uint32_t)d->tx.desc_dma.paddr);
+    if (d->chip.rxdv_gated)   /* 8168G: RX DMA stays gated off until this bit is cleared */
+        rtl_wr32(RTL_MISC, rtl_rd32(RTL_MISC) & ~RTL_MISC_RXDV_GATE);
 
     /* own MAC + broadcast + all multicast (mDNS needs 224.0.0.251) */
     uint32_t txcfg = RTL_TXCFG_IFG_STD | RTL_TXCFG_DMA_UNLIM;
