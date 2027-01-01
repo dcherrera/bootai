@@ -11,7 +11,7 @@
 
 #include <stdint.h>
 
-#define FAKE_GPC      4
+#define FAKE_GPC      5
 #define FAKE_IMEM_MAX (0x4000 / 4)
 #define FAKE_DMEM_MAX (0x1000 / 4)
 

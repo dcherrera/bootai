@@ -20,14 +20,18 @@ drivers/nvk80/nv_falcon.c follows engine/gr/gf100.c (gf100_gr_init_ctxctl_int, g
 falcon upload and start sequence.
 drivers/nvk80/nv_init.c is a port of subdev/bios/init.c (the init-script interpreter) and nv_vbios.c of
 subdev/bios/{base,bit,init,ramcfg,M0203}.c; nv_pgob.c ports subdev/pmu/gk110.c (gk110_pmu_pgob);
-nv_grctx.c holds the gk110 context register lists of engine/gr/ctxgk110.c (with those it shares from
-ctxgf100.c, ctxgf117.c, ctxgf119.c, ctxgk104.c) and ports gf100.c gf100_gr_init_csdata; those four carry
-the MIT notice. nv_vram.c reads the VRAM size as subdev/fb/ramgf100.c does.
+nv_grctx.c holds the gk110 context register lists of engine/gr/ctxgk110.c and ctxgk110b.c (with those
+it shares from ctxgf100.c, ctxgf117.c, ctxgf119.c, ctxgk104.c) and ports gf100.c gf100_gr_init_csdata; those
+four carry the MIT notice. nv_grinit_tab.c holds the gk110b GR init tables (gk110b_gr_pack_mmio and the
+lists it shares from gf100.c, gf108.c, gf117.c, gf119.c, gk104.c, gk110.c; the gk110 icmd bundles and
+method defaults of ctxgk110.c and ctxgf100.c), and nv_grinit.c ports gf100_gr_oneinit, gf100_gr_init and
+gf100_grctx_generate_main with the gk110b hooks (gf117.c, gk104.c, gk110.c, ctxgf117.c, ctxgk104.c,
+ctxgk110.c); both carry the MIT notice. nv_vram.c reads the VRAM size as subdev/fb/ramgf100.c does.
 drivers/nvk80/nv_mmu.c follows subdev/mmu/vmmgf100.c and vmmgk104.c (page tables, join, invalidate) and
 nv_fifo.c follows engine/fifo/{gk104,gk110,gf100}.c, subdev/top/gk104.c and subdev/bar/gf100.c (PBDMA
 init, RAMFC, channel bind, runlists, BAR1); both carry the MIT notice. nv_gr.c follows the host side of
-engine/gr/ctxgf100.c gf100_grctx_generate and gf100.c gf100_gr_init (GPC MMU, enables) for nouveau's
-own microcode; Mesa's Kepler inline upload gave the inline-to-memory launch value.
+engine/gr/ctxgf100.c gf100_grctx_generate and gf100.c gf100_gr_chan_new/_chan_bind for nouveau's own
+microcode; Mesa's Kepler inline upload gave the inline-to-memory launch value.
 drivers/nvk80/fuc/ holds nouveau's engine/gr/fuc sources (FECS/GPCCS microcode) unchanged, each with
 its own MIT notice; drivers/nvk80/tests/ref/ holds nouveau's generated headers for the byte-compare.
 

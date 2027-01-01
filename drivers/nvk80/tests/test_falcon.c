@@ -35,9 +35,9 @@ static void test_write_policy(void) {
     const nv_gpu *g = board(2);
     int w = fake.phys_writes;
     CHECK(nv_wr32(g, 0x100000, 1) == -1, "PFB refused");
-    CHECK(nv_wr32(g, NV_FECS + 0x1000, 1) == -1, "past the FECS window refused");
-    CHECK(nv_wr32(g, 0x500000, 1) == -1, "GPC registers outside the falcon refused");
-    CHECK(nv_wr32(g, NV_GPCCS(0) + 0x1000, 1) == -1, "past a GPCCS window refused");
+    CHECK(nv_wr32(g, 0x420000, 1) == -1, "past PGRAPH refused (GR init owns 0x400000-0x41ffff, test_gr.c)");
+    CHECK(nv_wr32(g, 0x580000, 1) == -1, "past the last GPC window refused");
+    CHECK(nv_wr32(g, 0x3ffffc, 1) == -1, "below PGRAPH refused");
     CHECK(nv_wr32(g, NV_PSTRAPS, 1) == -1, "straps refused");
     CHECK(nv_wr32(g, NV_FECS + 2, 1) == -1, "unaligned refused");
     CHECK(fake.phys_writes == w, "a refused write reaches nothing");

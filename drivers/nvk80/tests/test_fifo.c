@@ -322,45 +322,6 @@ static void test_ce(void) {
     CHECK(fake_out_has("not POSTed"), "gpu ce refuses an un-POSTed die");
 }
 
-static void test_gr(void) {
-    const nv_gpu *g = board();
-    fake_set_reg(0, 0x100800, 6);                   /* LTCs */
-    fake_out_clear();
-    nv_cmd("gr 0 ctx");
-    CHECK(fake_out_has("GR context FAILED at: ctxctl"), "without pgob: ctxctl can't finish");
-    g = board();
-    fake_set_reg(0, 0x100800, 6);
-    nv_pgob_result pr;
-    nv_gr_pgob(g, &pr);
-    fake_out_clear();
-    nv_cmd("gr 0 ctx");
-    nv_grctx *r = nv_grctx_of(g);
-    CHECK(fake_out_has("GR context OK: FECS saved the engine into our buffer") && r->ready, "gpu gr 0 ctx");
-    if (!r->ready || !r->chan) return;
-    CHECK(fake_gr.fecs.set_chans == 1 && fake_gr.fecs.saves == 1 && !(fake_gr.fecs.chan_addr & 0x80000000u),
-          "HUB_SET_CHAN once, then the unload saved it");
-    CHECK(fake_vram_rd(r->chan->inst + 0x210) == ((uint32_t)nv_arena_va(r->image) | 4u) &&
-          fake_vram_rd(r->chan->inst + 0x214) == 0, "context pointer: image VA | 4");
-    CHECK(r->written == 64 && fake_vram_rd(r->image + 0x100) == 0x0b000000u && r->head[1] == 0x0b000001u,
-          "the image FECS wrote is what we count");
-    CHECK(fake_vram_rd(r->image) == 0 && fake_vram_rd(r->image + 4) == 0, "header: no per-channel MMIO list");
-    CHECK(r->size == 0x2a000, "size from ctxctl");
-    CHECK(fake_get_reg(0, 0x404170) == 0x10 && fake_get_reg(0, 0x40802c) == 1, "FE power back to auto; SCC RAM init");
-    CHECK(fake_get_reg(0, 0x400500) == 0x00010001u && fake_get_reg(0, 0x40013c) == 0xffffffffu, "PGRAPH enabled, traps on");
-    CHECK(fake_get_reg(0, 0x418880) == 0 && fake_get_reg(0, 0x4188a4) == 0x03000000u &&
-          fake_get_reg(0, 0x4188b4) == (uint32_t)(r->mmu_wr >> 8) && fake_get_reg(0, 0x4188b8) == (uint32_t)(r->mmu_rd >> 8) &&
-          fake_get_reg(0, 0x4188ac) == 6, "GPC MMU: 128 KB pages like the FB MMU, fault buffers, LTC count");
-    CHECK(!nv_wr_allowed(0x4188bc) && !nv_wr_allowed(0x400504) && nv_wr_allowed(0x404170), "GR writes: only these");
-    fake_out_clear();
-    nv_cmd("gr 0 compute");
-    CHECK(fake_get_reg(0, 0x404204) == 0xa1c0u && fake_fifo.gr_methods >= 5, "compute class bound on subchannel 1, methods consumed");
-    CHECK(fake_out_has("COMPUTE FAILED: inline to memory did not land"), "reported as the die does before GR init (4.1)");
-    fake_set_reg(0, NV_POSTED_REG, 0);
-    fake_out_clear();
-    nv_cmd("gr 0 ctx");
-    CHECK(fake_out_has("not POSTed"), "gpu gr ctx refuses an un-POSTed die");
-}
-
 int main(void) {
     test_policy();
     test_arena();
@@ -372,7 +333,6 @@ int main(void) {
     test_fault();
     test_cmd();
     test_ce();
-    test_gr();
     printf("nv fifo tests: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

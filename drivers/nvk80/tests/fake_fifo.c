@@ -3,6 +3,7 @@
  */
 
 #include "fake_fifo.h"
+#include "fake_pgraph.h"
 #include "fake_nv.h"
 
 #include <string.h>
@@ -116,6 +117,7 @@ static void method(int c, int subc, uint32_t m, uint32_t d) {
     fake_fifo.last_data = d;
     if (m >= 0x100 && fake_fifo.ccsr_runl[c] == 0 && fake_fifo.klass[c][subc] == 0xa1c0u) {
         fake_fifo.gr_methods++;
+        fake_pgraph_method(c, inst_of(c), m, d);
         return;
     }
     if (m >= 0x100) {
@@ -127,7 +129,7 @@ static void method(int c, int subc, uint32_t m, uint32_t d) {
     switch (m) {
     case 0x000:
         fake_fifo.klass[c][subc] = d & 0xFFFFu;
-        if (fake_fifo.ccsr_runl[c] == 0) fake_set_reg(0, 0x404200u + (uint32_t)subc * 4u, d & 0xFFFFu);
+        if (fake_fifo.ccsr_runl[c] == 0) fake_pgraph_wr(0x404200u + (uint32_t)subc * 4u, d & 0xFFFFu);
         break;
     case 0x010: sem_a[c] = d; break;
     case 0x014: sem_b[c] = d; break;
@@ -178,6 +180,7 @@ static int engine_up(uint32_t runl) {
 
 static void run(int c) {
     uint64_t in = inst_of(c);
+    if (fake_fifo.ccsr_runl[c] == 0) fake_pgraph_load(c, in);   /* GR loads the channel's context */
     uint32_t lo, hi, get, userd_lo, userd_hi;
     if (gpu_rd(in + 0x48, &lo) || gpu_rd(in + 0x4c, &hi) || gpu_rd(in + 0x14, &get) ||
         gpu_rd(in + 0x08, &userd_lo) || gpu_rd(in + 0x0c, &userd_hi)) return;
