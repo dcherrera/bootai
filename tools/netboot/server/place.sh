@@ -2,7 +2,8 @@
 # place.sh — on the boot server: keep a new image under builds/<sha>/ and make
 # it what one node (by MAC) boots next. If ROOT/conf/<mac>.conf exists (the
 # node's api_token=, serve=, ...), it is injected into the node's copy; the
-# generic copy in builds/ never holds a secret.
+# generic copy in builds/ never holds a secret. ROOT/conf/<mac>.model.conf
+# (model=, model_store=: no secrets, so tools may write it) is appended.
 #
 # Usage: place.sh ROOT IMAGE.img.gz MAC        (MAC: aa:bb:.. or aa-bb-..)
 #        place.sh ROOT IMAGE.img.gz --good     (the default image, no conf)
@@ -31,8 +32,15 @@ echo "$mac" | grep -Eq '^([0-9a-f]{2}-){5}[0-9a-f]{2}$' || { echo "place.sh: bad
 node="$root/http/nodes/$mac"
 mkdir -p "$node"
 conf="$root/conf/$mac.conf"
-if [ -r "$conf" ]; then
-    sh "$here/inject-conf.sh" "$root/http/builds/$sha/bootai-duet.img.gz" "$conf" "$node/bootai-duet.img.gz"
+mconf="$root/conf/$mac.model.conf"
+if [ -r "$conf" ] || [ -r "$mconf" ]; then
+    all=$(mktemp "$root/conf/.inject.XXXXXX")
+    trap 'rm -f "$all"' EXIT
+    chmod 0600 "$all"
+    for f in "$conf" "$mconf"; do
+        [ -r "$f" ] && { cat "$f"; [ -z "$(tail -c 1 "$f")" ] || echo; }
+    done > "$all"
+    sh "$here/inject-conf.sh" "$root/http/builds/$sha/bootai-duet.img.gz" "$all" "$node/bootai-duet.img.gz"
 else
     install -m 0644 "$root/http/builds/$sha/bootai-duet.img.gz" "$node/bootai-duet.img.gz.new"
     mv "$node/bootai-duet.img.gz.new" "$node/bootai-duet.img.gz"

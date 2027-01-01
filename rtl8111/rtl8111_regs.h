@@ -46,6 +46,9 @@
 #define RTL_RXDESC_LO    0xE4    /* RX ring base */
 #define RTL_RXDESC_HI    0xE8
 #define RTL_ETTHR        0xEC    /* 8-bit early TX threshold */
+#define RTL_MISC         0xF0    /* 32-bit misc (8168G and later) */
+
+#define RTL_MISC_RXDV_GATE 0x00080000u  /* set: RX DMA gated off */
 
 /* ---- RTL_CMD ---- */
 
@@ -66,6 +69,7 @@
 #define RTL_TXCFG_DMA_UNLIM   0x00000700u
 
 #define RTL_HWREV_8168E_VL    0x2C800000u
+#define RTL_HWREV_8168G       0x4C000000u
 #define RTL_HWREV_8139CPLUS   0x74800000u
 
 /* ---- RTL_RXCFG ---- */
@@ -77,6 +81,7 @@
 #define RTL_RXCFG_ACCEPT_MASK 0x0000000Fu
 #define RTL_RXCFG_DMA_UNLIM   0x00000700u
 #define RTL_RXCFG_EARLYOFF    0x00003800u  /* 8168E-VL */
+#define RTL_RXCFG_EARLYOFFV2  0x00000800u  /* 8168G */
 #define RTL_RXCFG_FIFO_NONE   0x0000E000u
 
 /* ---- RTL_EECMD / RTL_CFG1 ---- */

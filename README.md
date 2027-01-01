@@ -56,6 +56,14 @@ python3 tools/export_weights.py --model Qwen/Qwen2.5-Coder-0.5B-Instruct --quant
 
 RAM has to fit the weights plus KV cache and activations. There is no enforced minimum in code.
 
+### Models over the network
+
+A board with no disk can fetch its model from any static HTTP server over BootAI's own TCP stack (wired e1000e/rtl8111 or a firmware SNP). The server holds `<store>/<name>/{manifest,model.btw,vocab.btv}`; the manifest has one `<size> <sha256> <file>` line per file (`tools/netboot/server/stage-model.sh` writes it). Each file is streamed into one RAM buffer, checked against the manifest, and loaded from there, so the weights take RAM once.
+
+- `model_store=http://a.b.c.d:port/models` and `model=<name>` in `wifi.conf` (or the netboot conf) fetch the model at boot, before `serve=`.
+- `netload <name|url>` does the same from the REPL or `POST /api/cmd`; `netget <url>` fetches one file and prints its size and SHA-256.
+- IPv4 addresses only (no DNS); the server must send `Content-Length` (chunked replies are refused).
+
 ## How It Works
 
 No kernel. No OS. The `.efi` binary never calls `ExitBootServices`, so firmware services stay available:

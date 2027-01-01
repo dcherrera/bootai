@@ -253,6 +253,8 @@ void ba_rope_apply_cached(float *vec, int n_heads, int head_dim, int pos,
 typedef struct ba_tokenizer ba_tokenizer;
 
 ba_tokenizer* ba_tokenizer_load(const char *path);
+/* From an AllocatePages buffer (takes ownership; freed on failure) */
+ba_tokenizer* ba_tokenizer_load_buffer(void *data, uint64_t size);
 int  ba_tokenizer_encode(ba_tokenizer *tok, const char *text, int *tokens_out, int max_tokens);
 int  ba_tokenizer_decode(ba_tokenizer *tok, const int *tokens, int n_tokens, char *text_out, int max_len);
 int  ba_tokenizer_im_start(ba_tokenizer *tok);

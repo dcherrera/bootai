@@ -874,6 +874,8 @@ int ba_exec_cmd(const char *line);
 /* API token from wifi.conf */
 const char *efi_get_api_token(void);
 uint16_t efi_get_serve_port(void);   /* serve=PORT in wifi.conf, 0 = off */
+const char *efi_get_model_name(void);  /* model=NAME|URL: fetched at boot, "" = none */
+const char *efi_get_model_store(void); /* model_store=http://a.b.c.d:port/dir, "" = none */
 
 /* Memory — pool manager + reclaimed BS Code/Data regions */
 void     ba_mem_init(void);
@@ -939,6 +941,9 @@ void rtl8111_snp_get_mac(uint8_t *mac);
 int  rtl8111_snp_direct_tx(const uint8_t *dst_mac, uint16_t ethertype,
                            const uint8_t *payload, int len);
 int  rtl8111_snp_direct_rx(uint8_t *buf, int buf_size, int *frame_len);
+int  rtl8111_is_found(void);    /* the driver owns a Realtek NIC (link or not) */
+void rtl8111_wait_link(void);   /* poll the link up to 5 s, printing the result */
+void rtl8111_status_cmd(void);
 
 /* Debug: RX frame type diagnostics (enable/disable + print summary) */
 void iwn_rx_set_debug(int on);

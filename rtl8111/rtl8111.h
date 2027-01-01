@@ -21,6 +21,7 @@ void rtl8111_status_cmd(void);
 
 /* Phase 1: data path (polled). rx_poll: 1 = frame copied, 0 = none */
 int  rtl8111_is_up(void);
+void rtl8111_wait_link(void);   /* poll the link up to 5 s, printing the result */
 int  rtl8111_rx_poll(uint8_t *buf, int buf_size, int *frame_len);
 int  rtl8111_transmit(const uint8_t *frame, int len);
 int  rtl8111_send(const uint8_t *dst_mac, uint16_t ethertype,

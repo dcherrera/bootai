@@ -17,7 +17,8 @@ typedef struct {
     uint16_t cpcmd;          /* C+ command value at init */
     uint32_t rx_len_mask;    /* returned RX length bits */
     uint8_t  rx_stat_shift;  /* shift RX status right before error bits */
-    uint8_t  pad_[3];
+    uint8_t  rxdv_gated;     /* 1 = clear MISC RXDV gate before enabling RX (8168G) */
+    uint8_t  pad_[2];
     uint32_t rxcfg_extra;    /* extra RXCFG bits (early-off) */
 } rtl8111_chip;
 
@@ -60,6 +61,8 @@ typedef struct {
     uint8_t  bar;            /* PciIo BAR index of the register window */
     uint8_t  bar_is_io;      /* 1 = I/O space, 0 = MMIO */
     uint32_t txcfg;          /* raw TxConfig at probe */
+    uint16_t lnkctl_before;  /* PCIe Link Control at probe, 0xFFFF = no PCIe capability */
+    uint16_t lnkctl_after;   /* after ASPM + clock PM were turned off */
     rtl8111_chip chip;       /* copy of the matched row */
     uint8_t  mac[6];
     int      rings_up;       /* 1 after rtl8111_rings_start() */
@@ -88,6 +91,8 @@ int rtl8111_chip_lookup(uint32_t txcfg, rtl8111_chip *out);
 
 /* Pick the register BAR from the three BAR dwords (config 0x10, 0x14, 0x18)
  * and the high dword at 0x1C. Sets *bar / *is_io. -1 if none usable. */
+/* Turn off PCIe ASPM L0s/L1 and clock PM on the NIC (re(4) does at attach); 0 = done */
+int rtl8111_aspm_off(EFI_PCI_IO_PROTOCOL *pci_io, uint16_t *before, uint16_t *after);
 int rtl8111_pick_bar(uint32_t bar0, uint32_t bar1, uint32_t bar2, uint32_t bar2_hi,
                      uint8_t *bar, uint8_t *is_io);
 
@@ -101,8 +106,6 @@ int  rtl8111_phy_write(uint32_t reg, uint16_t val);
 void rtl8111_phy_start(void);
 /* Read link state into g_rtl8111.link_*; returns link_up */
 int  rtl8111_link_check(void);
-/* Poll the link up to 5 s, printing the result */
-void rtl8111_wait_link(void);
 
 /* Rings (rtl8111_ring.c). rings_start: 0 = ok, -1 = allocation failed */
 int  rtl8111_rings_start(void);

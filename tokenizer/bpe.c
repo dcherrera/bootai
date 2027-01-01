@@ -66,7 +66,11 @@ ba_tokenizer* ba_tokenizer_load(const char *path) {
     void *data = 0;
     UINTN file_size = 0;
     if (efi_read_file(path, &data, &file_size) != EFI_SUCCESS) return 0;
+    return ba_tokenizer_load_buffer(data, (uint64_t)file_size);
+}
 
+ba_tokenizer* ba_tokenizer_load_buffer(void *data, uint64_t size) {
+    UINTN file_size = (UINTN)size;
     UINTN file_pages = (file_size + 4095) / 4096;
 
     if (file_size < sizeof(btv_header)) {

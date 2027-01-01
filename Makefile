@@ -20,7 +20,7 @@ CFLAGS += -DDEBUG_REMOTE
 endif
 
 # Phase 1: EFI layer only (console + input + memory)
-EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_snp.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c
+EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c
 
 # Phase 3: UEFI libc shim (malloc/printf via UEFI Boot Services)
 LIBC_SRC  = efi/uefi_libc.c
@@ -52,7 +52,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-qemu-rtl8139 test-ssh-crypto
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-ns-snp test-netfetch test-qemu-netload test-qemu-rtl8139 test-ssh-crypto
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -271,12 +271,26 @@ test-rtl8111: $(RTL8111_TEST_SRC) rtl8111/rtl8111.h rtl8111/rtl8111_internal.h r
 	cc -std=c11 -Wall -Wextra -Werror -O1 -fshort-wchar -I . -o build/test/test_rtl8111 $(RTL8111_TEST_SRC)
 	./build/test/test_rtl8111
 
+# weights over HTTP, pure parts: SHA-256, URL, response head, manifest (test/host/netfetch/)
+NETFETCH_TEST_SRC = test/host/netfetch/test_netfetch.c efi/ba_sha256.c efi/http_parse.c efi/manifest.c
+test-netfetch: $(NETFETCH_TEST_SRC) efi/ba_sha256.h efi/http_fetch.h efi/model_fetch.h
+	mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -I . -o build/test/test_netfetch $(NETFETCH_TEST_SRC)
+	./build/test/test_netfetch
+
 # ns_* over a firmware SNP (efi/ns_snp.c) against a fake SNP (test/host/ns_snp/)
 test-ns-snp: efi/ns_snp.c test/host/ns_snp/test_ns_snp.c efi/ns_net.h efi/efi.h
 	mkdir -p build/test
 	cc -std=c11 -Wall -Wextra -Werror -O1 -fshort-wchar -I . -I efi -o build/test/test_ns_snp \
 	   test/host/ns_snp/test_ns_snp.c efi/ns_snp.c
 	./build/test/test_ns_snp
+
+# weights over HTTP end to end (needs MODEL_DIR with model.btw + vocab.btv, see the script)
+test-qemu-netload: all_bootai.efi
+	test/netboot/qemu_netload.sh ok
+	test/netboot/qemu_netload.sh corrupt
+	test/netboot/qemu_netload.sh missing
+	NIC=rtl8139 test/netboot/qemu_netload.sh ok
 
 # rtl8111 in headless QEMU (rtl8139 C+): takes the NIC, skips it when a firmware driver owns it,
 # sends ARP, gets a DHCP lease and serves HTTP + the management API; e1000e boots unchanged

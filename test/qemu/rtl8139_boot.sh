@@ -6,10 +6,12 @@
 #   test/qemu/rtl8139_boot.sh arp     # types "rtl8111 arp" on the console; the frame must be on the wire
 #   test/qemu/rtl8139_boot.sh reset   # "rtl8111 reset", then "rtl8111 arp": frames still flow after a re-init
 #   test/qemu/rtl8139_boot.sh http    # DHCP over the rtl8111 stack, "serve 8080", HTTP + mgmt API via hostfwd
+#   test/qemu/rtl8139_boot.sh latelink # link down at probe, up once the probe gave up: net waits, then DHCP
 #   test/qemu/rtl8139_boot.sh e1000e  # regression: an e1000e NIC still gets its lease; rtl8111 stays out
 #
 # Env: EFI (default all_bootai.efi), TIMEOUT seconds (default 120), OUT dir (default build/qemu),
-#      HPORT host port for hostfwd (default 18471), API=open when the build has DEBUG_REMOTE=1.
+#      HPORT host port for hostfwd (default 18471), API=open when the build has DEBUG_REMOTE=1,
+#      SOAK=N (http mode, API=open): also run test/net/rtl8111_check.sh with an N-second soak.
 # Passes when every expected marker is in the serial log and no forbidden one is.
 # Starts one QEMU and kills only that pid.
 set -u
@@ -21,6 +23,8 @@ MAC=52:54:00:12:34:56
 HPORT=${HPORT:-18471}
 API=${API:-locked}
 nic=rtl8139
+mon=none   # QEMU monitor; latelink drives set_link through a unix socket
+linkup=""  # latelink: the log line that brings the link up
 
 qemu=$(command -v qemu-system-x86_64) || { echo "FAIL: qemu-system-x86_64 not found"; exit 2; }
 share="$(dirname "$qemu")/../share/qemu"
@@ -45,10 +49,14 @@ case $mode in
            want=("rtl8111: up again" "rtl8111: ARP sent \(28 bytes, src=$MAC\)") ;;
     http)  cmds=("serve 8080"); gates=("Commands:")
            want=("using rtl8111 custom stack" "DHCP: ACK .*IP 10\.0\.2\.15" "HTTP server listening") ;;
+    latelink) mon="unix:$OUT/mon-$mode.sock,server=on,wait=off"; linkup="NO LINK"
+           want=("rtl8111: waiting for link.*NO LINK" "rtl8111: waiting for link.*UP 100" "using rtl8111 custom stack"
+                 "DHCP: ACK .*IP 10\.0\.2\.15")
+           deny=("Custom DHCP failed") ;;
     e1000e) nic=e1000e
            want=("using e1000e custom stack" "DHCP: ACK .*IP 10\.0\.2\.15")
            deny=("rtl8111: \[" "using rtl8111") ;;
-    *) echo "usage: $0 probe|owned|arp|http|e1000e"; exit 2 ;;
+    *) echo "usage: $0 probe|owned|arp|reset|http|latelink|e1000e"; exit 2 ;;
 esac
 
 rm -rf "$OUT/esp"
@@ -65,7 +73,7 @@ exec 3<>"$fifo"          # console input; held open so QEMU never sees EOF
 dev="$nic,netdev=n0,mac=$MAC"
 [[ -n $rom ]] && dev="$dev,$rom"
 
-"$qemu" -nodefaults -machine q35 -cpu max -m 1024 -display none -monitor none \
+"$qemu" -nodefaults -machine q35 -cpu max -m 1024 -display none -monitor "$mon" \
     -drive if=pflash,format=raw,readonly=on,file="$code" \
     -drive if=pflash,format=raw,file="$OUT/vars.fd" \
     -drive format=raw,file=fat:rw:"$OUT/esp" \
@@ -73,6 +81,11 @@ dev="$nic,netdev=n0,mac=$MAC"
     -object filter-dump,id=fd0,netdev=n0,file="$pcap" \
     -serial stdio <&3 >"$log" 2>"$OUT/qemu-$mode.err" &
 pid=$!
+monitor() { echo "$1" | nc -U -w 1 "$OUT/mon-$mode.sock" >/dev/null 2>&1; }
+if [[ -n $linkup ]]; then
+    for (( w = 0; w < 50; w++ )); do [[ -S $OUT/mon-$mode.sock ]] && break; sleep 0.1; done
+    monitor "set_link n0 off"
+fi
 
 have() { grep -Eq "$1" "$log"; }
 done_markers() {
@@ -88,6 +101,7 @@ for (( t = 0; t < TIMEOUT; t++ )); do
         printf '%s\r' "${cmds[$typed]}" >&3
         typed=$((typed + 1))
     fi
+    if [[ -n $linkup ]] && have "$linkup"; then monitor "set_link n0 on"; linkup=""; fi
     if done_markers; then ok=1; break; fi
     kill -0 "$pid" 2>/dev/null || break
     (( ${#cmds[@]} == 0 )) && have "Commands:" && ! done_markers && break   # REPL reached without the markers
@@ -109,6 +123,12 @@ if [[ $mode == http && $ok == 1 ]]; then
         [[ $m == *'"ok":true'* ]] || { echo "FAIL ($mode): /api/cmd"; ok=0; }
     else
         [[ $code == 403 ]] || { echo "FAIL ($mode): /api/health should be 403 without a token"; ok=0; }
+    fi
+    if [[ $API == open && -n ${SOAK:-} ]]; then
+        # the board check the hardware runs, against the emulated chip
+        XID=748 LINK="100 Mbps half-duplex" bash test/net/rtl8111_check.sh "http://127.0.0.1:$HPORT" "$SOAK" \
+            | sed 's/^/  /'
+        [[ ${PIPESTATUS[0]} == 0 ]] || ok=0
     fi
 fi
 if (( pid > 0 )); then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
