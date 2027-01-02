@@ -31,11 +31,11 @@ endif
 NVK80_SRC = $(addprefix drivers/nvk80/, nv_pci.c nv_chip.c nv_clk.c nv_rom.c nv_map.c nv_cmd.c nv_falcon.c nv_fal_cmd.c nv_ring.c \
             nv_vbios.c nv_init.c nv_devinit.c nv_pgob.c nv_grctx.c nv_vram.c \
             nv_mem.c nv_mmu.c nv_fifo.c nv_fifo_cmd.c nv_ce.c nv_gr.c nv_grinit.c \
-            nv_grinit_tab.c nv_kernel.c nv_kbin.c)
+            nv_grinit_tab.c nv_kernel.c nv_kbin.c nv_compute.c)
 
 # Phase 1: EFI layer only (console + input + memory)
 EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_tcp_api.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c efi/ba_ap.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c \
-            $(NVK80_SRC) efi/nvk80_efi.c \
+            $(NVK80_SRC) efi/nvk80_efi.c efi/gpu_matvec.c \
             efi/ssh_server.c efi/ba_entropy.c ssh/ba_ssh_transport.c ssh/ba_ssh_auth.c ssh/ba_ssh_channel.c \
             ssh/ba_ssh_wire.c ssh/ba_ssh_keys.c ssh/ba_chachapoly_ssh.c ssh/ba_drbg.c \
             efi/crypto/monocypher.c efi/crypto/monocypher-ed25519.c efi/crypto/ba_mlkem.c
@@ -354,11 +354,11 @@ build/nvk80/kern/%.h: drivers/nvk80/tests/kernels/%.kas $(KEPAS)
 	mkdir -p build/nvk80/kern
 	$(KEPAS) -o $@ $<
 nvk80-kepas: $(KEPAS)
-NVK80_KERN = build/nvk80/kern/fixture.h
+NVK80_KERN = build/nvk80/kern/fixture.h build/nvk80/kern/matvec_q8.h
 NVK80_TEST_KERN = build/nvk80/kern/kitchen.h
 # nv_kernel.c includes the kernels' NVKB images
-drivers/nvk80/nv_kernel.o: CFLAGS += -Ibuild/nvk80/kern
-drivers/nvk80/nv_kernel.o: $(NVK80_KERN)
+drivers/nvk80/nv_kernel.o drivers/nvk80/nv_compute.o: CFLAGS += -Ibuild/nvk80/kern
+drivers/nvk80/nv_kernel.o drivers/nvk80/nv_compute.o: $(NVK80_KERN)
 
 # kepas vs envyas on the corpus (tests/ref), each form red-proven, the Phase 4 fixture from source
 test-nvk80-kepas: $(KEPAS_SRC) drivers/nvk80/tools/kepas.h drivers/nvk80/nvkb.h drivers/nvk80/tests/test_kepas.c \
@@ -374,6 +374,7 @@ NVK80_FAL_TEST_SRC = drivers/nvk80/tests/test_falcon.c drivers/nvk80/tests/fake_
 NVK80_FIFO_TEST_SRC = drivers/nvk80/tests/test_fifo.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
 NVK80_DEVINIT_TEST_SRC = drivers/nvk80/tests/test_devinit.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
 NVK80_KBIN_TEST_SRC = drivers/nvk80/tests/test_kbin.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
+NVK80_MV_TEST_SRC = drivers/nvk80/tests/test_matvec.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
 NVK80_GR_TEST_SRC = drivers/nvk80/tests/test_gr.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
 # the init-script interpreter alone (pure: no platform), and the host tool that runs it over a VBIOS file
 NVK80_INIT_SRC = drivers/nvk80/nv_init.c drivers/nvk80/nv_vbios.c
@@ -390,7 +391,7 @@ check-nvk80-got: $(NVK80_SRC:.c=.o)
 	echo "check-nvk80-got: no GOT or absolute relocations"
 
 test-nvk80: $(NVK80_TEST_SRC) $(wildcard drivers/nvk80/*.h) drivers/nvk80/tests/fake_nv.h $(NVK80_FUC) $(NVK80_KERN) \
-            $(NVK80_TEST_KERN) drivers/nvk80/tests/fake_sm.h drivers/nvk80/tests/test_kbin.c \
+            $(NVK80_TEST_KERN) drivers/nvk80/tests/fake_sm.h drivers/nvk80/tests/test_kbin.c drivers/nvk80/tests/test_matvec.c \
             drivers/nvk80/tests/test_devinit.c drivers/nvk80/tests/test_init.c \
             drivers/nvk80/tests/test_falcon.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_falcon.h \
             drivers/nvk80/tests/test_fifo.c drivers/nvk80/tests/fake_fifo.h \
@@ -408,6 +409,8 @@ test-nvk80: $(NVK80_TEST_SRC) $(wildcard drivers/nvk80/*.h) drivers/nvk80/tests/
 	./build/test/test_nvk80_gr
 	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_kbin $(NVK80_KBIN_TEST_SRC) -lm
 	./build/test/test_nvk80_kbin
+	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_matvec $(NVK80_MV_TEST_SRC)
+	./build/test/test_nvk80_matvec
 	cc -std=c11 -Wall -Wextra -Werror -O1 -o build/test/test_nvk80_init drivers/nvk80/tests/test_init.c $(NVK80_INIT_SRC)
 	./build/test/test_nvk80_init
 

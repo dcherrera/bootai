@@ -79,6 +79,10 @@ typedef struct {
     float  *scales;   /* [rows] per-row symmetric scale */
 } ba_q8_weight;
 
+/* out[rows] = W_q8[rows, cols] @ x[cols] (model/qwen2.c; drivers/nvk80's matvec_q8 kernel repeats its
+ * float order exactly, efi/gpu_matvec.c compares them) */
+void ba_matvec_q8(const float *x, const ba_q8_weight *q, float *out, int rows, int cols, int8_t *q8_buf);
+
 /* ---- Per-layer weights ---- */
 
 typedef struct {

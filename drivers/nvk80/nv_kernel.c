@@ -110,6 +110,7 @@ void nv_qmd_fill(uint32_t q[NV_QMD_WORDS], const nv_qmd_args *a) {
     mw(q, 974, 974, 1);                    /* CONSTANT_BUFFER_INVALIDATE(0) */
     mw(q, 991, 975, a->cb0_size);          /* CONSTANT_BUFFER_SIZE(0), bytes */
     mw(q, 1463, 1440, 0);                  /* SHADER_LOCAL_MEMORY_LOW_SIZE */
+    mw(q, 1471, 1467, a->barriers);        /* BARRIER_COUNT: without it bar sync is refused (MP warp error 0x11) */
     mw(q, 1495, 1472, 0);                  /* SHADER_LOCAL_MEMORY_HIGH_SIZE */
     mw(q, 1503, 1496, a->regs);            /* REGISTER_COUNT */
     mw(q, 1527, 1504, 0x800);              /* SHADER_LOCAL_MEMORY_CRS_SIZE */

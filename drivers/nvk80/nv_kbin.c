@@ -39,6 +39,7 @@ const char *nv_kbin_why(int rc) {
     case NV_KBIN_BLOCK:   return "CTA shape: 1..1024 threads";
     case NV_KBIN_SHARED:  return "shared memory over 48 KB";
     case NV_KBIN_LOCAL:   return "local memory (not supported yet)";
+    case NV_KBIN_BARRIERS: return "more than 16 barriers";
     case NV_KBIN_CB0:     return "cb0 size";
     case NV_KBIN_PARAMS:  return "parameter table";
     case NV_KBIN_CONST:   return "constant data";
@@ -77,6 +78,7 @@ int nv_kbin_parse(const uint8_t *b, uint32_t n, nv_kbin *k) {
     if (!regs || regs > NVKB_MAX_REGS || regs * bx * by * bz > NVKB_SM_REGS) return NV_KBIN_REGS;
     if (h[NVKB_H_SHARED] > NVKB_MAX_SHARED) return NV_KBIN_SHARED;
     if (h[NVKB_H_LOCAL]) return NV_KBIN_LOCAL;
+    if (h[NVKB_H_BARRIERS] > NVKB_MAX_BARRIERS) return NV_KBIN_BARRIERS;
     uint32_t cb0 = h[NVKB_H_CB0_BYTES];
     if (!cb0 || (cb0 & 15u) || cb0 > NVKB_MAX_CB0) return NV_KBIN_CB0;
     uint32_t po = h[NVKB_H_PARAM_OFF], np = h[NVKB_H_NPARAMS];
@@ -105,6 +107,7 @@ int nv_kbin_parse(const uint8_t *b, uint32_t n, nv_kbin *k) {
     k->regs = regs;
     k->shared = h[NVKB_H_SHARED];
     k->local = 0;
+    k->barriers = h[NVKB_H_BARRIERS];
     k->block[0] = bx;
     k->block[1] = by;
     k->block[2] = bz;
@@ -188,7 +191,7 @@ int nv_kmod_launch(const nv_gpu *g, nv_grctx *r, nv_kernel *k, const nv_kmod *m,
             .sem = nv_arena_va(k->sem + 16u * j), .payload = first + j, .four_words = !l->one_word,
             .grid = { l->grid[0], l->grid[1], l->grid[2] },
             .block = { kb->block[0], kb->block[1], kb->block[2] },
-            .regs = kb->regs, .shared = kb->shared, .program = m->code_at,
+            .regs = kb->regs, .shared = kb->shared, .program = m->code_at, .barriers = kb->barriers,
         };
         for (uint32_t i = 0; i < 4; i++) nv_vram_wr32(g, k->sem + 16u * j + 4u * i, 0);
         nv_qmd_fill(q, &a);

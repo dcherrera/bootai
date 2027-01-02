@@ -73,7 +73,13 @@ static kform g_forms[] = {
     { "mul [ftz]@2f [fmz]@30 [sat]@35 " RND " f32 %D %A %F", 0xc340000000000001ull, 0 },
     { "set b32 %pd %pn " ISET " {u32|s32}@33 %A %I %sl3",   0xb300000000000001ull, 0 },
     /* tabm (root 2) */
-    { "bar sync %A %B %ps2a",                               0x8540000000000002ull, 0 },
+    /* tabbar, immediates first: a number here is an immediate, as envydis prints these forms and as
+     * Mesa emits bar.sync (0x8540dc00 001c0002). envyas tries $r first and reads "0x0" as $r255, so for
+     * "bar sync 0x0 ..." kepas departs from envyas on purpose (tests/test_kepas.c pins it). */
+    { "bar sync %n:0a:8 %n:17:12 %ps2a",                    0x8540c00000000002ull, 0 },   /* id, count */
+    { "bar sync %n:0a:8 %B %ps2a",                          0x8540800000000002ull, 0 },   /* id, $r */
+    { "bar sync %A %n:17:12 %ps2a",                         0x8540400000000002ull, 0 },   /* $r, count */
+    { "bar sync %A %B %ps2a",                               0x8540000000000002ull, 0 },   /* $r, $r */
     { "nop",                                                0x8580000000003c02ull, 0 },   /* cc2: always */
     { "mov b32 %D %sr",                                     0x8640000000000002ull, 0 },
     { "set %pd %pn " ISET " {u32|s32}@33 %A %is2 %sl3",     0x1b00000000000002ull, 0 },

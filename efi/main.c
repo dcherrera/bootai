@@ -13,6 +13,8 @@
 #include "e1000e/e1000e.h"
 #include "rtl8111/rtl8111.h"
 #include "drivers/nvk80/nvk80.h"
+
+void ba_gpu_matvec(const char *args);   /* efi/gpu_matvec.c */
 #include "ba_ap.h"
 #include "efi/ba_entropy.h"
 #include "efi/ssh_server.h"
@@ -1641,6 +1643,10 @@ int ba_exec_cmd(const char *line) {
     }
 
     /* gpu — NVIDIA GPU probe (K80 Phase 0): PCI, BARs, chip id, clocks, VBIOS */
+    if (str_starts_with(line, "gpu matvec")) {
+        ba_gpu_matvec(line + 10);
+        return 0;
+    }
     if (str_eq(line, "gpu") || str_starts_with(line, "gpu ")) {
         nv_cmd(line[3] ? line + 4 : "");
         return 0;

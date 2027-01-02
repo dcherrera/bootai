@@ -145,6 +145,27 @@ static int refused(const char *src, const char *why) {
     return !why || strstr(err, why) != 0;
 }
 
+/* bar with numbers: immediates (Mesa's emitBAR, envydis's reading), not envyas's $r255 */
+static void test_bar(void) {
+    u64 w;
+    char err[128];
+    CHECK(kep_encode("bar sync 0x0 0x0 0x1", 8, 0, 0, &w, 0, err, sizeof err) == 0 && w == 0x8540dc00001c0002ull,
+          "bar sync 0x0 0x0 0x1 = Mesa's bar.sync 0 (0x8540dc00 001c0002)");
+    CHECK(kep_encode("bar sync 0x0 0x100 0x1", 8, 0, 0, &w, 0, err, sizeof err) == 0 && w == 0x8540dc00801c0002ull,
+          "bar sync 0x0 0x100 0x1: both immediates");
+    CHECK(kep_encode("bar sync $r1 $r2 $p1", 8, 0, 0, &w, 0, err, sizeof err) == 0 && ((w >> 46) & 3) == 0,
+          "registers stay registers");
+    kep_out o;
+    CHECK(kep_assemble("bar sync 0x2 0x0 0x1\nexit\n", 0, &o, err, sizeof err) == 0 && o.barriers == 3 &&
+          rd32(o.blob, NVKB_H_BARRIERS * 4u) == 3, "bar sync 2: three barriers in the header");
+    if (o.words) kep_free(&o);
+    CHECK(kep_assemble("bar sync $r1 0x0 0x1\nexit\n", 0, &o, err, sizeof err) == 0 && o.barriers == 16,
+          "a barrier id in a register: all 16");
+    if (o.words) kep_free(&o);
+    CHECK(kep_assemble("exit\n", 0, &o, err, sizeof err) == 0 && o.barriers == 0, "no bar: none");
+    if (o.words) kep_free(&o);
+}
+
 static void test_layout(void) {
     kep_out o;
     /* 9 instructions: two groups; a label in the second group; a bra back across the boundary */
@@ -201,6 +222,7 @@ static void test_layout(void) {
 int main(void) {
     test_corpus();
     test_fixture();
+    test_bar();
     test_layout();
     printf("kepas tests: %d checks, %d failed\n", checks, failures);
     free(g_corpus);

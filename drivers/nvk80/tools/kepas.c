@@ -124,6 +124,7 @@ static int build_blob(kep_out *o, kctx *c) {
     put32(b, NVKB_H_CONST_CB0 * 4, c->ncon ? c->con[0].cb0 : align_up(c->cb0_end, 4));
     put32(b, NVKB_H_CB0_BYTES * 4, align_up(c->cb0_end ? c->cb0_end : 4, 16));
     put32(b, NVKB_H_NAME_OFF * 4, name_off);
+    put32(b, NVKB_H_BARRIERS * 4, (uint32_t)o->barriers);
     for (int i = 0; i < o->nwords; i++) {
         put32(b, code_off + (uint32_t)i * 8u, (uint32_t)o->words[i]);
         put32(b, code_off + (uint32_t)i * 8u + 4u, (uint32_t)(o->words[i] >> 32));
@@ -272,6 +273,10 @@ int kep_assemble(const char *src, int raw, kep_out *o, char *err, int errlen) {
             goto out;
         }
         if (hi > maxreg) maxreg = hi;
+        if ((w & 0xffc000f800000003ull) == 0x8540000000000002ull) {   /* bar sync: the QMD must allocate its id */
+            int id = (w >> 47 & 1) ? (int)((w >> 10) & 0xff) + 1 : (int)NVKB_MAX_BARRIERS;   /* id in a register: all */
+            if (id > o->barriers) o->barriers = id;
+        }
         o->words[raw ? i : (int)(pc / 8u)] = w;
     }
     if (!raw) {

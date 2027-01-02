@@ -293,7 +293,7 @@ static void launch(uint64_t inst) {
     fake_sm_launch l = {
         .inst = inst, .code_va = fake_pgraph.code_va + q[8],
         .grid = { q[12], q[13] & 0xffffu, q[13] >> 16 }, .block = { q[18] >> 16, q[19] & 0xffffu, q[19] >> 16 },
-        .regs = q[46] >> 24, .shared = q[17] & 0x3ffffu,
+        .regs = q[46] >> 24, .shared = q[17] & 0x3ffffu, .barriers = (q[45] >> 27) & 0x1fu,
         .cb0_va = ((uint64_t)(q[30] & 0xffu) << 32) | q[29], .cb0_size = q[30] >> 15,
     };
     /* the die trapped LAUNCH (GR intr bit 21, 0x400704 = LAUNCH) on a cb0 size of 16 bytes; Mesa's
