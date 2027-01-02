@@ -241,12 +241,58 @@ static void test_include(void) {
           "a missing include: an error naming it");
 }
 
+/* .sched auto: the sched bytes of a short kernel (group 0), each from the register it waits on */
+static int sb(const char *body, int i) {
+    char src[512];
+    kep_out o;
+    snprintf(src, sizeof src, ".sched auto\n%s", body);
+    if (asm_ok(src, &o)) return -1;
+    int b = (int)(o.words[0] >> (2 + 8 * i) & 0xff);
+    kep_free(&o);
+    return b;
+}
+
+static void test_autosched(void) {
+    const char *ind = "mov b32 $r1 0x1\nmov b32 $r2 0x2\nadd b32 $r3 $r1 $r2\nexit\n";
+    CHECK(sb(ind, 0) == 0x20 && sb(ind, 1) == 0x28 && sb(ind, 2) == 0x20, "ALU: 9 cycles; an independent one back to back");
+    CHECK(sb(ind, 3) == 0x27, "exit waits for everything");
+    CHECK(sb("mul $r4 u32 $r3 u32 c0[0x0]\nadd b32 $r5 $r4 0x1\nexit\n", 0) == 0x2e, "integer multiply: 15");
+    CHECK(sb("mul rn f32 $r4 $r3 $r2\nadd b32 $r5 $r4 0x1\nexit\n", 0) == 0x28, "f32 multiply: 9");
+    CHECK(sb("mul $r4 u32 $r3 u32 $r2\nmov b32 $r4 0x1\nexit\n", 0) == 0x2e, "a write waits for the write before it");
+    CHECK(sb("ld b32 $r3 cg g[$r2]\nadd b32 $r4 $r3 0x1\nexit\n", 0) == 0x37, "load: 24 at least");
+    CHECK(sb("ld b128 $r16q ca g[$r2]\nadd b32 $r4 $r19 0x1\nexit\n", 0) == 0x37, "a q register: all four");
+    CHECK(sb("ld b128 $r16q ca g[$r2]\nadd b32 $r4 $r20 0x1\nexit\n", 0) == 0x20, "past the q register: free");
+    CHECK(sb("mov b32 $r0 $tidx\nadd b32 $r1 $r0 0x1\nexit\n", 0) == 0x37, "a special register: 24");
+    CHECK(sb("shfl bfly b32 0x1 $r21 $r31 0x4 0x1f\nadd rn f32 $r31 $r31 $r21\nexit\n", 0) == 0x37, "shfl: 24, its dst after the predicate");
+    CHECK(sb("shfl bfly b32 0x1 $r21 $r31 0x4 0x1f\nadd rn f32 $r30 $r31 $r1\nexit\n", 0) == 0x20, "shfl: its source is not written");
+    CHECK(sb("add b32 $r5 $r1 0x1\nst b32 wb g[$r4] $r5\nexit\n", 0) == 0x28, "a store reads its data");
+    CHECK(sb("add b32 $r4 $r1 0x1\nst b32 wb g[$r4] $r5\nexit\n", 0) == 0x28, "and its address");
+    CHECK(sb("st b32 wb g[$r4] $r5\nadd b32 $r6 $r1 0x1\nexit\n", 0) == 0x20, "a store writes no register");
+    CHECK(sb("st b32 wb g[$r4] $r5\nadd b32 $r5 $r1 0x1\nexit\n", 0) == 0x37, "a store's data: not rewritten for 24");
+    CHECK(sb("st b32 wb g[$r4] $r5\nadd b32 $r4 $r1 0x1\nexit\n", 0) == 0x37, "nor its address");
+    CHECK(sb("$p1 st b32 s[$r4] $r5\nset b32 $p1 0x1 eq u32 $r1 0x0\nexit\n", 0) == 0x37, "nor its guard");
+    CHECK(sb("$p1 st b32 s[$r4] $r5\n$p0 bra #l\nl:\nexit\n", 1) == 0x36, "a branch after a store waits for its operands");
+    CHECK(sb("ld b32 $r5 ca g[$r4]\nadd b32 $r4 $r1 0x1\nexit\n", 0) == 0x20, "a load's address is free at once");
+    CHECK(sb("set b32 $p0 0x1 ge u32 $r0 0x5\n$p0 mov b32 $r1 0x2\nexit\n", 0) == 0x28, "set writes a predicate; a guard reads it");
+    CHECK(sb("set b32 $p0 0x1 ge u32 $r0 0x5\n(not $p0) mov b32 $r1 0x2\nexit\n", 0) == 0x28, "(not $p) reads it too");
+    CHECK(sb("set b32 $p0 0x1 ge u32 $r0 0x5\nmov b32 $r0 0x2\nexit\n", 0) == 0x20, "set reads $r0, writes only $p0");
+    CHECK(sb("set b32 $p0 $p1 ge u32 $r0 0x5\n$p1 mov b32 $r1 0x2\nexit\n", 0) == 0x28, "set's second predicate out");
+    CHECK(sb("set $p1 0x1 lt u32 $r1 $r2\nset $p2 0x1 lt u32 $r1 $r2 or not $p1\nexit\n", 0) == 0x28, "a predicate source");
+    CHECK(sb("mov b32 $r1 0x1\nmov b32 $r2 0x2\nl:\nadd b32 $r3 $r3 0x1\nexit\n", 1) == 0x28, "before a label: everything");
+    CHECK(sb("mov b32 $r1 0x1\n$p0 bra #l\nmov b32 $r2 0x2\nl:\nexit\n", 1) == 0x27, "a branch: everything");
+    CHECK(sb("mov b32 $r1 0x1\nbar sync 0x0 0x0 0x1\nexit\n", 1) == 0x27, "bar sync: everything");
+    CHECK(sb("mov b32 $r1 0x1 {0x3f}\nadd b32 $r3 $r1 0x1\nexit\n", 0) == 0x3f, "an own byte is kept");
+    CHECK(sb("mov b32 $r1 0x1 {0x21}\nadd b32 $r3 $r1 0x1\nexit\n", 1) == 0x20, "and counted: 2 cycles, the next free");
+    CHECK(sb("mov b32 $r1 0x1\nadd b32 $r255 $r1 0x1\nadd b32 $r3 $r255 0x1\nexit\n", 1) == 0x20, "$r255 is not a register");
+}
+
 int main(void) {
     test_corpus();
     test_include();
     test_fixture();
     test_bar();
     test_layout();
+    test_autosched();
     printf("kepas tests: %d checks, %d failed\n", checks, failures);
     free(g_corpus);
     return failures ? 1 : 0;

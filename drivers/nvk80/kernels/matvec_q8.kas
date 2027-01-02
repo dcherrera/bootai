@@ -14,6 +14,7 @@
 // The caller keeps to: cols % 4 == 0, cols <= 3072 (12 KB shared), rows >= 1, grid = ceil(rows / 64),
 // and addresses below 4 GB (32-bit global addressing).
 .kernel matvec_q8
+.sched auto           // stalls from the registers used (kepas_sched.c), not 0x3f everywhere
 .block 256
 .shared 0x3000
 .param u64 w          // int8 [rows * cols]

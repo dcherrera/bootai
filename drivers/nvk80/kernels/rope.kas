@@ -5,6 +5,7 @@
 // State words: [1] slot, [4] the cos row, [5] the sin row (device addresses). One thread per pair:
 // grid = ceil((nq + nkv) * half / 256); half = hd / 2 a power of two (lhalf = its log2).
 .kernel rope
+.sched auto           // stalls from the registers used (kepas_sched.c), not 0x3f everywhere
 .block 256
 .param u64 q          // f32 [nq * hd]
 .param u64 k          // f32 [nkv * hd]

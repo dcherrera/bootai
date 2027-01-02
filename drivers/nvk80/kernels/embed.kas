@@ -1,6 +1,7 @@
 // embed.kas: x[i] = embed[token * n + i] (model/qwen2.c step 1, the f32 table), token from the
 // per-token state words (state[0]); grid = ceil(n / 256).
 .kernel embed
+.sched auto           // stalls from the registers used (kepas_sched.c), not 0x3f everywhere
 .block 256
 .param u64 embed      // f32 [vocab * n]
 .param u64 x          // f32 [n]

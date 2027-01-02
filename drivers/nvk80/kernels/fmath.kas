@@ -4,6 +4,7 @@
 //   op 2: out[i] = expf(a[i]) (fexp)      op 3: out[i] = fast_silu(a[i]) (fsilu)
 // grid = ceil(n / 256); op is the same for the whole grid (a uniform branch).
 .kernel fmath
+.sched auto           // stalls from the registers used (kepas_sched.c), not 0x3f everywhere
 .block 256
 .param u64 a
 .param u64 b

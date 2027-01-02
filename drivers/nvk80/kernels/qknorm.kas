@@ -2,6 +2,7 @@
 //   sum_sq += h[i] * h[i] for i < hd, one by one from +0.0; scale = 1 / sqrtf(sum_sq / hd + eps)
 //   (fdiv.kasi, fsqrt.kasi); h[i] = (h[i] * scale) * w[i]. grid = heads.
 .kernel qknorm
+.sched auto           // stalls from the registers used (kepas_sched.c), not 0x3f everywhere
 .block 128
 .shared 0x10
 .param u64 vec        // f32 [heads * hd]

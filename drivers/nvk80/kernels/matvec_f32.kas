@@ -8,6 +8,7 @@
 // The caller keeps to: cols <= 8192 (32 KB shared), rows >= 1, grid = ceil(rows / 32), addresses and
 // rows * cols * 4 below 4 GB.
 .kernel matvec_f32
+.sched auto           // stalls from the registers used (kepas_sched.c), not 0x3f everywhere
 .block 256
 .shared 0x8000
 .param u64 w          // f32 [rows * cols]

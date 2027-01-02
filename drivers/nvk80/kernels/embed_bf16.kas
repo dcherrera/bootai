@@ -3,6 +3,7 @@
 // byte (g / 8) * 128 + m * 16 + (g % 8) * 2, or in the tail (16 bytes after the trips) when g >= cols / 8.
 // token from the per-token state words (state[0]); grid = ceil(n / 256). Predicated, no divergent branch.
 .kernel embed_bf16
+.sched auto           // stalls from the registers used (kepas_sched.c), not 0x3f everywhere
 .block 256
 .param u64 embed      // bf16, lane-major [vocab * stride]
 .param u64 x          // f32 [n]

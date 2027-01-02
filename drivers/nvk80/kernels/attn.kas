@@ -10,6 +10,8 @@
 // [3] start. The caller keeps to: maxlen <= 2048, hd <= 128 and a multiple of 32.
 // Shared: q [0, 0x200), max_s 0x200, inv 0x204, scores from 0x220.
 .kernel attn
+// .sched 0x3f (the default), not auto: auto faulted the die at 1,337 positions (2,100-token check); this kernel
+// is rewritten for long contexts next (K80 Phase 7.7)
 .block 256
 .shared 0x2220
 .param u64 q          // f32 [nq * hd]

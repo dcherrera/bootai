@@ -350,7 +350,7 @@ nvk80-fuc: $(NVK80_FUC)
 # drivers/nvk80 kernels: our GK110 assembler (kepas) builds them from drivers/nvk80/kernels/*.kas
 # into NVKB images (drivers/nvk80/nvkb.h) the driver compiles in. Nothing NVIDIA in the chain.
 KEPAS = build/nvk80/kepas
-KEPAS_SRC = drivers/nvk80/tools/kepas.c drivers/nvk80/tools/kepas_isa.c
+KEPAS_SRC = drivers/nvk80/tools/kepas.c drivers/nvk80/tools/kepas_isa.c drivers/nvk80/tools/kepas_sched.c
 $(KEPAS): $(KEPAS_SRC) drivers/nvk80/tools/kepas.h drivers/nvk80/nvkb.h
 	mkdir -p build/nvk80
 	cc -std=c11 -Wall -Wextra -Werror -O1 -o $@ $(KEPAS_SRC)
