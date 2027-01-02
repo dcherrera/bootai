@@ -96,7 +96,27 @@ python3 tools/export_weights.py --model Qwen/Qwen2.5-Coder-7B-Instruct --quant q
 |------|---------|-----|-------|
 | Dell | Dell E6510 | 192.168.1.85 | Primary dev node, Westmere SSE4.2, 8 GB |
 
-## OTA Firmware Update (Preferred)
+## Dev loop over SSH (preferred)
+
+With `ssh=1` (and `ssh_key=` lines) in the node's conf, work on it over SSH: keyed, encrypted, no reboot.
+
+```bash
+tools/dev_push.sh HOST            # make efi, push, hot-reload, wait for SSH, show the new log lines
+tools/dev_push.sh HOST some.efi   # push a given image instead
+tools/node.sh HOST cmd meminfo    # any REPL command (exit status comes back); also log, version, reboot
+tools/node.sh HOST health         # GET /health inside SSH (direct-tcpip); `get /v1/models` likewise
+ssh -L 8080:127.0.0.1:8080 HOST   # /v1 encrypted, at localhost:8080
+```
+
+- `push <size> <sha256> < image` stages it in RAM; a wrong size or hash stages nothing.
+- `reload` runs `LoadImage` first: a bad image is refused and the running one carries on. Then the
+  node stops its NIC, arms the firmware watchdog (180 s, `reload --watchdog S`) and starts the new image,
+  which disarms it once SSH listens; an image that never gets SSH up is reset into the installed build.
+- `reload --install` (USB boots) writes the running, hot-reloaded image over the boot file: only once it
+  is healthy. Under netboot, promote on the boot server instead.
+- With `ssh=1`, `/api/cmd`, `/api/update` and `/api/log` answer 403 unless `mgmt_api=1`.
+
+## OTA Firmware Update (legacy: plain HTTP, `ssh=0` or `mgmt_api=1`)
 
 When a node is running and serving (after `serve 8080`), use OTA instead of USB flashing:
 

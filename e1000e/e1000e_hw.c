@@ -668,6 +668,16 @@ int e1000e_is_up(void) {
     return g_e1000e.link_up;
 }
 
+/* Stop RX/TX DMA and bus mastering (before a reset or a hot reload: ssh plan 5.2) */
+void e1000e_shutdown(void) {
+    if (!g_e1000e_found) return;
+    e1000e_write(E1000_RCTL, 0);
+    e1000e_write(E1000_TCTL, 0);
+    e1000e_write(E1000_CTRL, e1000e_read(E1000_CTRL) | E1000_CTRL_RST);
+    gBS->Stall(10000);
+    g_e1000e.pci_io->Attributes(g_e1000e.pci_io, 3 /* Disable */, 0x0400 /* BUS_MASTER */, 0);
+}
+
 void e1000e_get_mac(uint8_t *mac) {
     for (int i = 0; i < 6; i++)
         mac[i] = g_e1000e.mac[i];

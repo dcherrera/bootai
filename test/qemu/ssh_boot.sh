@@ -4,7 +4,12 @@
 #
 #   test/qemu/ssh_boot.sh repl    # ssh=1, REPL: exec, exit codes, log, rng (OVMF has RDRAND RNG), shell,
 #                                 # wrong key refused, then reboot over SSH: same pinned host key after
-#   test/qemu/ssh_boot.sh serve   # ssh=1 + serve=8080: SSH and HTTP at the same time
+#   test/qemu/ssh_boot.sh serve   # ssh=1 + serve=8080: SSH and HTTP at the same time; /health and
+#                                 # /v1/models over direct-tcpip (ssh -W, ssh -L), other targets
+#                                 # refused, commands still run while an ssh -L is held open
+#   test/qemu/ssh_boot.sh tunnel  # mgmt_api=1; lines typed at the REPL grow the log, then serve 8080:
+#                                 # a large /api/log (several channel packets) through ssh -W matches its
+#                                 # Content-Length and plain HTTP byte for byte; /api/cmd through it
 #   test/qemu/ssh_boot.sh rng     # a virtio-rng device: the firmware RNG is used as well
 #   test/qemu/ssh_boot.sh jitter  # -cpu Nehalem (no RDRAND, no RNG protocol, like DUET): jitter alone;
 #                                 # reports its health numbers; SSH must either run or refuse, never run unseeded
@@ -12,8 +17,8 @@
 #   test/qemu/ssh_boot.sh nokeys  # ssh=1 without ssh_key=: refuses to start, says why
 #
 # Env: EFI (default all_bootai.efi), TIMEOUT (default 180 s), OUT (default build/qemu),
-#      SPORT / HPORT host ports for 22 / 8080 (default 18422 / 18480).
-# Starts one QEMU and kills only that pid.
+#      SPORT / HPORT host ports for 22 / 8080 (default 18422 / 18480), LPORT the ssh -L port (18481).
+# Starts one QEMU (and, in serve mode, one ssh -L) and kills only those pids.
 set -u
 mode=${1:-repl}
 EFI=${EFI:-all_bootai.efi}
@@ -21,6 +26,7 @@ TIMEOUT=${TIMEOUT:-180}
 OUT=${OUT:-build/qemu}
 SPORT=${SPORT:-18422}
 HPORT=${HPORT:-18480}
+LPORT=${LPORT:-18481}
 MAC=52:54:00:12:34:57
 SEED=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff   # test only
 
@@ -41,9 +47,10 @@ conf="$OUT/esp/wifi.conf"
 case $mode in
     repl|rng|jitter) printf 'ssh=1\nssh_host_seed=%s\nssh_key=%s\n' "$SEED" "$(cat "$K/id_good.pub")" > "$conf" ;;
     serve)    printf 'serve=8080\nssh=1\nssh_host_seed=%s\nssh_key=%s\n' "$SEED" "$(cat "$K/id_good.pub")" > "$conf" ;;
+    tunnel)   printf 'ssh=1\nmgmt_api=1\napi_token=qemu-test-token\nssh_host_seed=%s\nssh_key=%s\n' "$SEED" "$(cat "$K/id_good.pub")" > "$conf" ;;
     off)      printf 'ssh=0\nssh_host_seed=%s\nssh_key=%s\n' "$SEED" "$(cat "$K/id_good.pub")" > "$conf" ;;
     nokeys)   printf 'ssh=1\nssh_host_seed=%s\n' "$SEED" > "$conf" ;;
-    *) echo "usage: $0 repl|serve|rng|jitter|off|nokeys"; exit 2 ;;
+    *) echo "usage: $0 repl|serve|tunnel|rng|jitter|off|nokeys"; exit 2 ;;
 esac
 extra=()
 [[ $mode == rng ]] && extra=(-device virtio-rng-pci)
@@ -66,7 +73,11 @@ exec 3<>"$fifo"
     -device "rtl8139,netdev=n0,mac=$MAC,romfile=" ${extra[@]+"${extra[@]}"} \
     -serial stdio <&3 >"$log" 2>"$OUT/qemu-ssh-$mode.err" &
 pid=$!
-cleanup() { if (( pid > 0 )) && kill -0 "$pid" 2>/dev/null; then kill "$pid"; wait "$pid" 2>/dev/null; fi; }
+lpid=0
+cleanup() {
+    if (( lpid > 0 )) && kill -0 "$lpid" 2>/dev/null; then kill "$lpid"; wait "$lpid" 2>/dev/null; fi
+    if (( pid > 0 )) && kill -0 "$pid" 2>/dev/null; then kill "$pid"; wait "$pid" 2>/dev/null; fi
+}
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
@@ -88,6 +99,12 @@ S() {   # key strict cmd... ; stdout -> $K/out, stderr -> $K/err, sets rc
     ssh -F /dev/null -o UserKnownHostsFile="$K/known_hosts" -o StrictHostKeyChecking="$strict" \
         -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=20 \
         -o WarnWeakCrypto=no -i "$K/$key" -p "$SPORT" bootai@127.0.0.1 "$@" >"$K/out" 2>"$K/err" </dev/null
+    rc=$?
+}
+SSHO=(-F /dev/null -o UserKnownHostsFile="$K/known_hosts" -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes
+      -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=20 -o WarnWeakCrypto=no -i "$K/id_good" -p "$SPORT")
+W() {   # host:port request ; one HTTP request over ssh -W (a direct-tcpip channel) -> $K/out, sets rc
+    printf '%b' "$2" | ssh "${SSHO[@]}" -W "$1" bootai@127.0.0.1 >"$K/out" 2>"$K/err"
     rc=$?
 }
 
@@ -137,6 +154,50 @@ repl|serve|rng)
             [[ $m == *'management API off while SSH is on'* ]] && ok "/api/cmd off while ssh=1" || fail "/api/cmd: $m"
             m=$(curl -s --max-time 15 "http://127.0.0.1:$HPORT/api/log?offset=0")
             [[ $m == *'management API off while SSH is on'* ]] && ok "/api/log off while ssh=1" || fail "/api/log: $(echo "$m" | cut -c1-80)"
+            # plan 4.7: /v1 and /health inside SSH (direct-tcpip)
+            W 127.0.0.1:8080 'GET /health HTTP/1.0\r\n\r\n'
+            [[ $rc == 0 ]] && grep -q '^HTTP/1.0 200' "$K/out" && grep -q '"status"' "$K/out" &&
+                ok "ssh -W 127.0.0.1:8080: GET /health over the channel" || fail "-W /health rc=$rc $(head -c 200 "$K/out") $(tail -2 "$K/err")"
+            W localhost:8080 'GET /v1/models HTTP/1.0\r\n\r\n'
+            [[ $rc == 0 ]] && grep -q '^HTTP/1.0 200' "$K/out" && ok "ssh -W localhost:8080: GET /v1/models" || fail "-W /v1/models rc=$rc $(head -c 200 "$K/out")"
+            W 10.0.2.15:8080 'GET /health HTTP/1.0\r\n\r\n'
+            [[ $rc == 0 ]] && grep -q '^HTTP/1.0 200' "$K/out" && ok "ssh -W <node ip>:8080" || fail "-W node ip rc=$rc $(tail -2 "$K/err")"
+            W 127.0.0.1:9999 'GET / HTTP/1.0\r\n\r\n'
+            [[ $rc != 0 ]] && grep -qi "open failed" "$K/err" && ok "a port other than the served one is refused" || fail "-W :9999 rc=$rc $(tail -2 "$K/err")"
+            W 10.0.2.2:8080 'GET /health HTTP/1.0\r\n\r\n'
+            [[ $rc != 0 ]] && grep -qi "open failed" "$K/err" && ok "another host is refused (no forwarding out)" || fail "-W 10.0.2.2 rc=$rc $(tail -2 "$K/err")"
+            W 127.0.0.1:8080 'POST /api/cmd HTTP/1.0\r\nContent-Length: 17\r\n\r\n{"cmd":"meminfo"}'
+            grep -q 'management API off while SSH is on' "$K/out" && ok "the 4.6 gate holds inside the tunnel too" || fail "tunnel /api/cmd: $(head -c 200 "$K/out")"
+            # tools/node.sh, the management tool over SSH (plan 4.6)
+            N() { NODE_SSH_OPTS="${SSHO[*]}" tools/node.sh bootai@127.0.0.1 "$@" >"$K/out" 2>"$K/err" </dev/null; rc=$?; }
+            N health
+            [[ $rc == 0 ]] && grep -q '"status"' "$K/out" && ok "node.sh health (over ssh -W)" || fail "node.sh health rc=$rc $(cat "$K/err")"
+            N get /v1/models
+            [[ $rc == 0 ]] && grep -q '^HTTP/1.0 200' "$K/out" && ok "node.sh get /v1/models" || fail "node.sh get rc=$rc"
+            N cmd meminfo
+            [[ $rc == 0 ]] && grep -q 'MB' "$K/out" && ok "node.sh cmd meminfo" || fail "node.sh cmd rc=$rc"
+            N cmd chat
+            [[ $rc == 126 ]] && ok "node.sh cmd passes the exit status through (126)" || fail "node.sh cmd chat rc=$rc"
+            N log 0
+            [[ $rc == 0 ]] && grep -q 'ssh: listening' "$K/out" && ok "node.sh log 0" || fail "node.sh log rc=$rc"
+            ssh "${SSHO[@]}" -N -L "127.0.0.1:$LPORT:127.0.0.1:8080" bootai@127.0.0.1 >"$K/fwd.out" 2>"$K/fwd.err" </dev/null &
+            lpid=$!
+            for (( t = 0; t < 20; t++ )); do curl -s --max-time 2 "http://127.0.0.1:$LPORT/health" >/dev/null && break; sleep 1; done
+            good=0
+            for i in 1 2 3 4 5; do
+                h=$(curl -s --max-time 15 "http://127.0.0.1:$LPORT/health")
+                [[ $h == *'"status"'* ]] && good=$((good + 1))
+            done
+            (( good == 5 )) && ok "ssh -L: five requests in a row" || fail "ssh -L: $good/5 answered"
+            cpids=()
+            for i in 1 2 3; do curl -s --max-time 20 "http://127.0.0.1:$LPORT/v1/models" >"$K/par$i" & cpids+=($!); done
+            for j in "${cpids[@]}"; do wait "$j"; done
+            good=0
+            for i in 1 2 3; do grep -q '"data"\|"object"' "$K/par$i" && good=$((good + 1)); done
+            (( good == 3 )) && ok "ssh -L: three requests at once" || fail "ssh -L parallel: $good/3 ($(head -c 100 "$K/par1"))"
+            S id_good yes version
+            [[ $rc == 0 ]] && grep -q "BootAI" "$K/out" && ok "a command runs while the ssh -L session is held" || fail "exec beside -L rc=$rc $(tail -2 "$K/err")"
+            kill "$lpid" 2>/dev/null; wait "$lpid" 2>/dev/null; lpid=0
         fi
         if [[ $mode == repl ]]; then
             S id_good yes reboot
@@ -151,6 +212,33 @@ repl|serve|rng)
             fi
         fi
     fi ;;
+tunnel)
+    wait_for "Commands:" "$TIMEOUT" || fail "no REPL"
+    filler=$(printf 'x%.0s' {1..400})
+    for (( i = 0; i < 60; i++ )); do printf 'line%02d-%s\r' "$i" "$filler" >&3; sleep 0.2; done   # echoed into the log
+    sleep 2
+    wait_for "bootai> $" 5 || true
+    printf 'serve 8080\r' >&3
+    wait_for "HTTP server listening" 120 || fail "not serving"
+    sleep 1
+    S id_good accept-new version
+    auth='Authorization: Bearer qemu-test-token'
+    curl -s --max-time 15 -H "$auth" "http://127.0.0.1:$HPORT/api/log?offset=0" -o "$K/plain.body"
+    W 127.0.0.1:8080 "GET /api/log?offset=0 HTTP/1.0\r\n$auth\r\n\r\n"
+    hl=$(awk 'BEGIN{RS="\r\n\r\n"} NR==1{print length($0)+4; exit}' "$K/out")
+    tail -c +$((hl + 1)) "$K/out" > "$K/tun.body"
+    cl=$(tr -d '\r' < "$K/out" | sed -n 's/^Content-Length: //p' | head -1)
+    tn=$(wc -c < "$K/tun.body" | tr -d ' ')
+    [[ $rc == 0 && -n $cl && $cl == "$tn" ]] && (( tn > 20000 )) &&
+        ok "ssh -W: /api/log $tn bytes, all of its Content-Length" || fail "tunnel /api/log rc=$rc cl=$cl got=$tn"
+    # {"pos":N,"data":"<log>"}: the log from 0 is a prefix of the later one
+    sed 's/^{"pos":[0-9]*,"data":"//' "$K/plain.body" > "$K/plain.data"
+    sed 's/^{"pos":[0-9]*,"data":"//' "$K/tun.body" > "$K/tun.data"
+    pn=$(( $(wc -c < "$K/plain.data") - 3 ))   # '"}' and sed's newline
+    (( pn > 20000 )) && cmp -s <(head -c "$pn" "$K/tun.data") <(head -c "$pn" "$K/plain.data") &&
+        ok "ssh -W: the same log bytes as plain HTTP (first $pn)" || fail "tunnel log differs from plain HTTP (pn=$pn)"
+    W 127.0.0.1:8080 "POST /api/cmd HTTP/1.0\r\n$auth\r\nContent-Length: 17\r\n\r\n{\"cmd\":\"meminfo\"}"
+    grep -q 'MB' "$K/out" && ok "ssh -W: /api/cmd with mgmt_api=1" || fail "tunnel /api/cmd: $(head -c 200 "$K/out")" ;;
 jitter)
     wait_for "ssh: listening on port 22|ssh: NOT started" "$TIMEOUT" || fail "neither listening nor a refusal"
     if have "ssh: listening on port 22"; then
@@ -171,7 +259,7 @@ nokeys)
     wait_for "ssh: NOT started: no ssh_key=" "$TIMEOUT" && ok "no keys: refuses to start, says why" || fail "no 'NOT started' line" ;;
 esac
 
-if (( pid > 0 )); then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
+cleanup
 exec 3>&-
 rm -f "$fifo"
 if (( fails )); then
