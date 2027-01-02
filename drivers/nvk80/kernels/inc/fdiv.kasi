@@ -1,0 +1,90 @@
+// fdiv.kasi: $r42 = $r40 / $r41 (f32 bits), correctly rounded (to nearest even), as SSE's divss.
+// Integer only, so the result does not hang on the MUFU's approximations or on FMA: the mantissas'
+// long division, 24 steps (the same count on every lane: no divergence), then the rounding. Its
+// algorithm is tests/fmath_ref.h's fref_div, proven there against the host's division.
+// Domain: finite a and b, b != 0 (denormals and zeros of either sign included).
+// Uses $r40-$r51 and $p4-$p6; $r40 and $r41 are kept.
+    xor b32 $r43 $r40 $r41
+    and b32 $r43 $r43 0x80000000       // s: the sign
+    and b32 $r44 $r40 0x7fffffff
+    and b32 $r45 $r41 0x7fffffff
+    mov b32 $r47 0x4c000000            // 2^25: a denormal times it is exact and normal
+    shr u32 $r46 $r44 clamp 0x17
+    set b32 $p4 0x1 eq u32 $r46 0x0
+    $p4 mul rn f32 $r44 $r44 $r47
+    mov b32 $r48 0x0
+    $p4 mov b32 $r48 0x19
+    shr u32 $r46 $r44 clamp 0x17
+    and b32 $r44 $r44 0x7fffff
+    or b32 $r44 $r44 0x800000          // ma
+    sub b32 $r46 $r46 $r48             // a's biased exponent
+    shr u32 $r49 $r45 clamp 0x17
+    set b32 $p4 0x1 eq u32 $r49 0x0
+    $p4 mul rn f32 $r45 $r45 $r47
+    mov b32 $r48 0x0
+    $p4 mov b32 $r48 0x19
+    shr u32 $r49 $r45 clamp 0x17
+    and b32 $r45 $r45 0x7fffff
+    or b32 $r45 $r45 0x800000          // mb
+    sub b32 $r49 $r49 $r48
+    sub b32 $r46 $r46 $r49
+    add b32 $r46 $r46 0x7f             // e: the quotient's biased exponent when ma >= mb
+    set $p4 0x1 lt u32 $r44 $r45
+    $p4 shl b32 $r44 $r44 clamp 0x1    // ma / mb in [1, 2)
+    $p4 add b32 $r46 $r46 -0x1
+    mov b32 $r47 0x0                   // q
+    mov b32 $r48 0x18
+dloop%:
+    set $p4 0x1 ge u32 $r44 $r45
+    $p4 sub b32 $r44 $r44 $r45
+    shl b32 $r47 $r47 clamp 0x1
+    $p4 or b32 $r47 $r47 0x1
+    shl b32 $r44 $r44 clamp 0x1        // r: twice the remainder
+    add b32 $r48 $r48 -0x1
+    set b32 $p4 0x1 ne u32 $r48 0x0
+    $p4 bra #dloop%
+    // a normal quotient: round at bit 0 of q (r > mb, or r == mb and q odd)
+    set $p4 0x1 gt u32 $r44 $r45
+    and b32 $r48 $r47 0x1
+    set $p5 0x1 eq u32 $r44 $r45
+    set b32 $p6 0x1 ne u32 $r48 0x0 and $p5
+    mov b32 $r49 $r47
+    $p4 add b32 $r49 $r49 0x1
+    $p6 add b32 $r49 $r49 0x1
+    mov b32 $r50 $r46
+    mov b32 $r51 0x1000000
+    set $p4 0x1 eq u32 $r49 $r51       // rounded up to 2^24: the next exponent, mantissa 0
+    $p4 add b32 $r50 $r50 0x1
+    and b32 $r49 $r49 0x7fffff
+    shl b32 $r51 $r50 clamp 0x17
+    or b32 $r51 $r51 $r49
+    or b32 $r42 $r51 $r43
+    set b32 $p4 0x1 ge s32 $r50 0xff   // too large: infinity
+    or b32 $r51 $r43 0x7f800000
+    $p4 mov b32 $r42 $r51
+    // a denormal quotient (e <= 0): round q at bit sh = 1 - e instead
+    mov b32 $r48 0x1
+    sub b32 $r48 $r48 $r46             // sh
+    shr u32 $r49 $r47 clamp $r48       // qs
+    mov b32 $r50 0x1
+    shl b32 $r50 $r50 clamp $r48
+    add b32 $r50 $r50 -0x1
+    and b32 $r50 $r47 $r50             // the bits below sh
+    add b32 $r51 $r48 -0x1
+    mov b32 $r45 0x1
+    shl b32 $r45 $r45 clamp $r51       // half of bit sh
+    set $p4 0x1 gt u32 $r50 $r45
+    and b32 $r51 $r49 0x1
+    or b32 $r51 $r51 $r44              // a remainder, or qs odd
+    set $p5 0x1 eq u32 $r50 $r45
+    set b32 $p6 0x1 ne u32 $r51 0x0 and $p5
+    $p4 add b32 $r49 $r49 0x1
+    $p6 add b32 $r49 $r49 0x1
+    or b32 $r49 $r49 $r43
+    set b32 $p4 0x1 gt u32 $r48 0x19   // below half the smallest denormal: zero
+    $p4 mov b32 $r49 $r43
+    set b32 $p4 0x1 le s32 $r46 0x0
+    $p4 mov b32 $r42 $r49
+    and b32 $r51 $r40 0x7fffffff       // a = +-0: a zero of sign s
+    set b32 $p4 0x1 eq u32 $r51 0x0
+    $p4 mov b32 $r42 $r43

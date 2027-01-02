@@ -200,8 +200,9 @@ static int sreg(const warp *wp, int lane, int s, uint32_t *v) {
     case 0x00: *v = (uint32_t)lane; return 0;
     case 0x21: case 0x22: case 0x23: *v = wp->tid[lane][s - 0x21]; return 0;
     case 0x25: case 0x26: case 0x27: *v = g_cta[s - 0x25]; return 0;
-    case 0x29: case 0x2a: case 0x2b: *v = L->block[s - 0x29]; return 0;
-    case 0x2d: case 0x2e: case 0x2f: *v = L->grid[s - 0x2d]; return 0;
+    /* ntid 0x29-0x2b and nctaid 0x2d-0x2f are not modeled: on the die $nctaidx did not read the grid's
+     * width (attn.kas's heads past the third were wrong with it, right with a parameter), and Mesa
+     * reads neither register on Kepler compute (it loads them from a driver constant buffer) */
     default: return -1;
     }
 }
@@ -397,7 +398,7 @@ static int lane_op(warp *wp, int lane, u64 w, u64 pc) {
     }
     case 0x2580000000000002ull: {   /* cvt integer from f32 */
         float f = f32(b);
-        int dt = (int)F(w, 0x0a, 5), rm = (int)F(w, 0x2a, 2);
+        int dt = (int)(F(w, 0x0a, 5) & 0x13u), rm = (int)F(w, 0x2a, 2);   /* envydis tabcvtf2idst: mask 0x4c00 */
         if (F(w, 0x0c, 2) != 2 || F(w, 0x30, 1) || F(w, 0x34, 1) || isnan(f)) return fail(FSM_UNMODELED, pc, w);
         double x = rm == 0 ? nearbyint(f) : rm == 1 ? floor(f) : rm == 2 ? ceil(f) : trunc(f);
         if (dt == 0x12) v = (uint32_t)(int32_t)(x < -2147483648.0 ? -2147483648.0 : x > 2147483647.0 ? 2147483647.0 : x);

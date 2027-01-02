@@ -1,0 +1,19 @@
+// include_flat.kas (test_kepas): include.kas written out by hand
+.kernel include
+.block 32
+    mov b32 $r1 0x0
+    mov b32 $r2 0x3
+cnt_0:
+    add b32 $r1 $r1 0x1
+    add b32 $r2 $r2 -0x1
+    set b32 $p0 0x1 ne u32 $r2 0x0
+    $p0 bra #cnt_0
+    add b32 $r3 $r3 0x1
+    mov b32 $r2 0x3
+cnt_2:
+    add b32 $r1 $r1 0x1
+    add b32 $r2 $r2 -0x1
+    set b32 $p0 0x1 ne u32 $r2 0x0
+    $p0 bra #cnt_2
+    add b32 $r3 $r3 0x1
+    exit

@@ -1,7 +1,8 @@
 // kitchen.kas: a test kernel for the loader and the fake SM. It needs every duty the loader has:
 // parameters of each kind at their cb0 offsets, a constant after them, shared memory past 16 KB (the
 // L1 split), a barrier, a 2D grid, a loop, predicates, shfl, i2f and f32 math. 64 threads per CTA;
-// thread i of the grid (i = (ctaid.y * nctaid.x + ctaid.x) * 64 + tid) writes four words:
+// thread i of the grid (i = (ctaid.y * gx + ctaid.x) * 64 + tid, gx the grid's width: a parameter, as
+// $nctaidx does not read it on the die) writes four words:
 //   out[4i]   = in[i ^ 63 within its CTA] + add + 7   (through shared memory and a barrier)
 //   out[4i+1] = the sum of that word's four bytes     (a loop)
 //   out[4i+2] = (float)out[4i+1] * scale              (f32 bits)
@@ -13,12 +14,13 @@
 .param u64 out
 .param u32 add
 .param f32 scale
+.param u32 gx
 .const u32 seven 7
     mov b32 $r0 $tidx
     mov b32 $r1 $ctaidx
     mov b32 $r2 $ctaidy
-    mov b32 $r3 $nctaidx
-    mul $r3 u32 $r3 u32 $r2            // ctaid.y * nctaid.x
+    mov b32 $r3 c0[gx]
+    mul $r3 u32 $r3 u32 $r2            // ctaid.y * gx
     add b32 $r3 $r3 $r1                // + ctaid.x: the CTA's index
     add b32 $r4 (shl $r3 0x6) $r0      // i
     mov b32 $r5 c0[in]

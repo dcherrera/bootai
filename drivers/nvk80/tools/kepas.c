@@ -328,19 +328,79 @@ void kep_free(kep_out *o) {
     o->listing = 0;
 }
 
-#ifndef KEPAS_NO_MAIN
 static char *slurp(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
-    char *s = malloc((size_t)n + 1);
+    char *s = n >= 0 ? malloc((size_t)n + 1) : 0;
     if (s && fread(s, 1, (size_t)n, f) != (size_t)n) { free(s); s = 0; }
     if (s) s[n] = 0;
     fclose(f);
     return s;
 }
+
+typedef struct { char *s; size_t len, cap; int count; } kbuf;
+
+static int bput(kbuf *b, const char *s, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        size_t nc = (b->cap + n + 1) * 2;
+        char *p = realloc(b->s, nc);
+        if (!p) return -1;
+        b->s = p;
+        b->cap = nc;
+    }
+    memcpy(b->s + b->len, s, n);
+    b->len += n;
+    b->s[b->len] = 0;
+    return 0;
+}
+
+/* one file into b; tag >= 0: an included file, its '%' written as _tag */
+static int expand(kbuf *b, const char *path, int tag, int depth, char *err, int errlen) {
+    char *src = slurp(path), *next;
+    if (!src) { snprintf(err, (size_t)errlen, "cannot read %s", path); return -1; }
+    int rc = 0;
+    for (char *l = src; l && !rc; l = next) {
+        next = strchr(l, '\n');
+        if (next) *next++ = 0;
+        char *t = trim(l);
+        if (!strncmp(t, ".include", 8) && (t[8] == ' ' || t[8] == '\t')) {
+            char inc[512], *name = trim(t + 9);
+            const char *slash = strrchr(path, '/');
+            int dl = slash ? (int)(slash - path + 1) : 0;
+            if (depth >= 4) { snprintf(err, (size_t)errlen, "%s: includes nested too deep", path); rc = -1; break; }
+            if (snprintf(inc, sizeof inc, "%.*s%s", dl, path, name) >= (int)sizeof inc) {
+                snprintf(err, (size_t)errlen, "%s: include path too long", path);
+                rc = -1;
+                break;
+            }
+            rc = expand(b, inc, b->count++, depth + 1, err, errlen);
+            continue;
+        }
+        for (char *p = l; *p && !rc; p++) {
+            if (*p == '%' && tag >= 0) {
+                char n[16];
+                int k = snprintf(n, sizeof n, "_%d", tag);
+                rc = bput(b, n, (size_t)k);
+            } else {
+                rc = bput(b, p, 1);
+            }
+        }
+        if (!rc) rc = bput(b, "\n", 1);
+    }
+    free(src);
+    return rc;
+}
+
+char *kep_expand(const char *path, char *err, int errlen) {
+    kbuf b = { 0, 0, 0, 0 };
+    if (expand(&b, path, -1, 0, err, errlen) || !b.s) { free(b.s); return 0; }
+    return b.s;
+}
+
+#ifndef KEPAS_NO_MAIN
 
 int main(int argc, char **argv) {
     const char *out = 0, *words = 0, *list = 0, *in = 0;
@@ -356,9 +416,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: kepas [-r] [-o OUT.h] [-w WORDS] [-l LISTING] FILE.kas\n");
         return 2;
     }
-    char *src = slurp(in), err[256];
+    char err[256], *src = raw ? slurp(in) : kep_expand(in, err, sizeof err);
     kep_out o;
-    if (!src) { fprintf(stderr, "kepas: cannot read %s\n", in); return 1; }
+    if (!src) { fprintf(stderr, "kepas: %s: %s\n", in, raw ? "cannot read it" : err); return 1; }
     if (kep_assemble(src, raw, &o, err, sizeof err)) { fprintf(stderr, "kepas: %s: %s\n", in, err); free(src); return 1; }
     free(src);
     if (words) {

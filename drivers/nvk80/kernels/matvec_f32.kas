@@ -1,0 +1,103 @@
+// matvec_f32.kas: out[rows] = W[rows, cols] @ x[cols], f32 weights, model/qwen2.c's matvec_f32 float
+// order exactly: 8 lanes (two SSE accumulators of 4), lane m adds row[j+m] * x[j+m] for j = 0, 8, ...
+// while j + 7 < cols, each product rounded then added; t_l = acc0[l] + acc1[l]; sse_hsum:
+// (t0 + t2) + (t1 + t3); then sum += row[j] * x[j] for each column left. With add != 0,
+// out[row] = sum + add[row] (the bias or residual step after the matvec; add may be out itself).
+// Thread m of a row's 8 holds lane m; shfl bfly 4, 2, 1 is that tree; thread 0 of the 8 stores.
+// 256 threads = 32 rows per CTA; x (cols floats) in shared memory once per CTA.
+// The caller keeps to: cols <= 8192 (32 KB shared), rows >= 1, grid = ceil(rows / 32), addresses and
+// rows * cols * 4 below 4 GB.
+.kernel matvec_f32
+.block 256
+.shared 0x8000
+.param u64 w          // f32 [rows * cols]
+.param u64 x          // f32 [cols]
+.param u64 out        // f32 [rows]
+.param u64 add        // f32 [rows], or 0
+.param u32 rows
+.param u32 cols
+    mov b32 $r0 $tidx
+    mov b32 $r1 $ctaidx
+    and b32 $r2 $r0 0x7                // m
+    shr u32 $r3 $r0 clamp 0x3
+    add b32 $r3 (shl $r1 0x5) $r3      // row = ctaid * 32 + tid / 8
+    set $p1 0x1 ge u32 $r3 c0[rows]
+    mov b32 $r4 c0[x]
+    mov b32 $r7 c0[cols]
+    add b32 $r7 $r7 0xff
+    shr u32 $r7 $r7 clamp 0x8
+    mov b32 $r6 $r0
+    set b32 $p0 0x1 eq u32 $r7 0x0
+    $p0 bra #xdone
+xload:
+    set $p0 0x1 lt u32 $r6 c0[cols]
+    add b32 $r8 (shl $r6 0x2) $r4
+    $p0 ld b32 $r9 ca g[$r8]
+    shl b32 $r10 $r6 clamp 0x2
+    $p0 st b32 s[$r10] $r9
+    add b32 $r6 $r6 0x100
+    add b32 $r7 $r7 -0x1
+    set b32 $p0 0x1 ne u32 $r7 0x0
+    $p0 bra #xload
+xdone:
+    bar sync 0x0 0x0 0x1
+    $p1 exit
+    mul $r30 u32 $r3 u32 c0[cols]
+    shl b32 $r30 $r30 clamp 0x2        // row * cols * 4
+    add b32 $r11 $r30 c0[w]
+    add b32 $r11 (shl $r2 0x2) $r11    // &w[row * cols + m]
+    shl b32 $r12 $r2 clamp 0x2         // x[m] in shared
+    mov b32 $r20 0x0                   // the lane's accumulator (+0.0)
+    mov b32 $r13 c0[cols]
+    shr u32 $r13 $r13 clamp 0x3
+    set b32 $p0 0x1 eq u32 $r13 0x0
+    $p0 bra #reduce
+main:
+    ld b32 $r14 ca g[$r11]
+    ld b32 $r15 s[$r12]
+    mul rn f32 $r14 $r14 $r15          // row[j+m] * x[j+m], rounded ...
+    add rn f32 $r20 $r20 $r14          // ... then added
+    add b32 $r11 $r11 0x20
+    add b32 $r12 $r12 0x20
+    add b32 $r13 $r13 -0x1
+    set b32 $p0 0x1 ne u32 $r13 0x0
+    $p0 bra #main
+reduce:
+    shfl bfly b32 0x1 $r21 $r20 0x4 0x1f
+    add rn f32 $r20 $r20 $r21          // t_l = acc0[l] + acc1[l]
+    shfl bfly b32 0x1 $r21 $r20 0x2 0x1f
+    add rn f32 $r20 $r20 $r21          // t0 + t2, t1 + t3
+    shfl bfly b32 0x1 $r21 $r20 0x1 0x1f
+    add rn f32 $r20 $r20 $r21          // sum
+    mov b32 $r13 c0[cols]
+    and b32 $r13 $r13 0x7
+    set b32 $p0 0x1 eq u32 $r13 0x0
+    $p0 bra #epi
+    mov b32 $r14 c0[cols]
+    and b32 $r14 $r14 0xfffffff8       // j
+    shl b32 $r12 $r14 clamp 0x2
+    add b32 $r11 $r30 $r12
+    add b32 $r11 $r11 c0[w]
+tail:
+    ld b32 $r14 ca g[$r11]
+    ld b32 $r15 s[$r12]
+    mul rn f32 $r14 $r14 $r15
+    add rn f32 $r20 $r20 $r14
+    add b32 $r11 $r11 0x4
+    add b32 $r12 $r12 0x4
+    add b32 $r13 $r13 -0x1
+    set b32 $p0 0x1 ne u32 $r13 0x0
+    $p0 bra #tail
+epi:
+    mov b32 $r6 c0[add]
+    set b32 $p0 0x1 eq u32 $r6 0x0
+    $p0 bra #store
+    add b32 $r6 (shl $r3 0x2) $r6
+    ld b32 $r7 ca g[$r6]
+    add rn f32 $r20 $r20 $r7           // + add[row]
+store:
+    mov b32 $r4 c0[out]
+    add b32 $r4 (shl $r3 0x2) $r4
+    set b32 $p3 0x1 eq u32 $r2 0x0
+    $p3 st b32 wb g[$r4] $r20
+    exit

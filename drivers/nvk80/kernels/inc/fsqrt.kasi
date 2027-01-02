@@ -1,0 +1,62 @@
+// fsqrt.kasi: $r42 = sqrt($r40) (f32 bits), correctly rounded, as SSE's sqrtss. Integer only: the
+// digit-by-digit root of the mantissa (24 steps of two bits, the same count on every lane), then
+// the rounding (no ties exist). Its algorithm is tests/fmath_ref.h's fref_sqrt, checked there
+// against sqrtf for every non-negative finite float.
+// Domain: finite; +-0 gives itself, a negative input x86's default NaN (0xffc00000).
+// Uses $r40-$r51 and $p4-$p5; $r40 is kept.
+    and b32 $r43 $r40 0x7fffffff
+    shr u32 $r44 $r43 clamp 0x17
+    set b32 $p4 0x1 eq u32 $r44 0x0
+    mov b32 $r45 0x4b800000            // 2^24: a denormal times it is exact and normal
+    $p4 mul rn f32 $r43 $r43 $r45
+    mov b32 $r46 0x0
+    $p4 mov b32 $r46 0x18
+    shr u32 $r44 $r43 clamp 0x17
+    add b32 $r44 $r44 -0x7f
+    sub b32 $r44 $r44 $r46             // e, unbiased
+    and b32 $r43 $r43 0x7fffff
+    or b32 $r43 $r43 0x800000          // m
+    and b32 $r45 $r44 0x1
+    set b32 $p4 0x1 ne u32 $r45 0x0
+    mov b32 $r45 0x17
+    $p4 mov b32 $r45 0x18              // j: X = m << j, with e - 23 - j even
+    mov b32 $r46 0x20
+    sub b32 $r46 $r46 $r45
+    shr u32 $r47 $r43 clamp $r46       // X's high 16 bits
+    shl b32 $r48 $r43 clamp $r45       // X's low 32
+    mov b32 $r49 0x0                   // s
+    mov b32 $r50 0x0                   // r
+    mov b32 $r51 0x18
+sloop%:
+    shl b32 $r50 $r50 clamp 0x2
+    shr u32 $r45 $r47 clamp 0xe
+    and b32 $r45 $r45 0x3
+    or b32 $r50 $r50 $r45              // r = 4r + the next two bits
+    shl b32 $r47 $r47 clamp 0x2
+    shr u32 $r45 $r48 clamp 0x1e
+    or b32 $r47 $r47 $r45
+    and b32 $r47 $r47 0xffff
+    shl b32 $r48 $r48 clamp 0x2
+    shl b32 $r45 $r49 clamp 0x2
+    or b32 $r45 $r45 0x1               // 4s + 1
+    set $p4 0x1 ge u32 $r50 $r45
+    $p4 sub b32 $r50 $r50 $r45
+    shl b32 $r49 $r49 clamp 0x1
+    $p4 or b32 $r49 $r49 0x1
+    add b32 $r51 $r51 -0x1
+    set b32 $p5 0x1 ne u32 $r51 0x0
+    $p5 bra #sloop%
+    set $p4 0x1 gt u32 $r50 $r49       // X > (s + 1/2)^2
+    $p4 add b32 $r49 $r49 0x1
+    shr s32 $r44 $r44 clamp 0x1
+    add b32 $r44 $r44 0x7f
+    shl b32 $r44 $r44 clamp 0x17
+    and b32 $r49 $r49 0x7fffff
+    add b32 $r42 $r44 $r49
+    and b32 $r43 $r40 0x7fffffff
+    set b32 $p4 0x1 eq u32 $r43 0x0
+    $p4 mov b32 $r42 $r40
+    shr u32 $r45 $r40 clamp 0x1f
+    set b32 $p5 0x1 ne u32 $r45 0x0 and not $p4
+    mov b32 $r45 0xffc00000
+    $p5 mov b32 $r42 $r45

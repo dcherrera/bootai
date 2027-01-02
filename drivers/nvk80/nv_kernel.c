@@ -94,13 +94,14 @@ void nv_qmd_fill(uint32_t q[NV_QMD_WORDS], const nv_qmd_args *a) {
     mw(q, 415, 384, a->grid[0]);           /* CTA_RASTER_WIDTH */
     mw(q, 431, 416, a->grid[1]);           /* CTA_RASTER_HEIGHT */
     mw(q, 447, 432, a->grid[2]);           /* CTA_RASTER_DEPTH */
-    mw(q, 561, 544, a->shared);            /* SHARED_MEMORY_SIZE */
+    uint32_t shared = (a->shared + 0xffu) & ~0xffu;   /* in 256-byte units, as Mesa aligns it: 16 bytes trapped LAUNCH (SKED) */
+    mw(q, 561, 544, shared);               /* SHARED_MEMORY_SIZE */
     mw(q, 607, 592, a->block[0]);          /* CTA_THREAD_DIMENSION0 */
     mw(q, 623, 608, a->block[1]);
     mw(q, 639, 624, a->block[2]);
     mw(q, 640, 640, 1);                    /* CONSTANT_BUFFER_VALID(0) */
     /* L1_CONFIGURATION: the smallest split whose directly addressable part holds the shared memory */
-    mw(q, 671, 669, a->shared <= 0x4000u ? 1u : a->shared <= 0x8000u ? 2u : 3u);
+    mw(q, 671, 669, shared <= 0x4000u ? 1u : shared <= 0x8000u ? 2u : 3u);
     mw(q, 767, 736, (uint32_t)a->sem);     /* RELEASE0_ADDRESS */
     mw(q, 775, 768, (uint32_t)(a->sem >> 32) & 0xffu);
     mw(q, 799, 799, a->four_words ? 0u : 1u);   /* RELEASE0_STRUCTURE_SIZE: FOUR_WORDS 0, ONE_WORD 1 */

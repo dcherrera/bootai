@@ -1,0 +1,15 @@
+// fsilu.kasi: $r42 = fast_silu($r39) as model/qwen2.c: x > 10 -> x; x < -10 -> +0; else
+// x / (1 + expf(-x)), BootAI's expf (fexp.kasi) and a correctly rounded division (fdiv.kasi).
+// Uses $r38-$r51 and $p4-$p6; $r39 is kept.
+    xor b32 $r40 $r39 0x80000000       // -x
+.include fexp.kasi
+    mov b32 $r38 0x3f800000
+    add rn f32 $r41 $r38 $r42          // 1.0f + expf(-x)
+    mov b32 $r40 $r39
+.include fdiv.kasi
+    mov b32 $r38 0x41200000            // 10.0f
+    set $p4 0x1 gt f32 $r39 $r38
+    $p4 mov b32 $r42 $r39
+    mov b32 $r38 0xc1200000            // -10.0f
+    set $p4 0x1 lt f32 $r39 $r38
+    $p4 mov b32 $r42 0x0

@@ -1,0 +1,65 @@
+// qknorm.kas: model/qwen2.c's rms_norm_per_head (Qwen3's QK-Norm), one CTA per head, in place:
+//   sum_sq += h[i] * h[i] for i < hd, one by one from +0.0; scale = 1 / sqrtf(sum_sq / hd + eps)
+//   (fdiv.kasi, fsqrt.kasi); h[i] = (h[i] * scale) * w[i]. grid = heads.
+.kernel qknorm
+.block 128
+.shared 0x10
+.param u64 vec        // f32 [heads * hd]
+.param u64 w          // f32 [hd]
+.param u32 hd
+.param f32 eps
+    mov b32 $r0 $tidx
+    mov b32 $r1 $ctaidx
+    mul $r2 u32 $r1 u32 c0[hd]
+    shl b32 $r2 $r2 clamp 0x2
+    add b32 $r2 $r2 c0[vec]            // the head
+    set b32 $p0 0x1 ge u32 $r0 0x20
+    $p0 bra #scale
+    mov b32 $r10 0x0
+    mov b32 $r3 c0[hd]
+    mov b32 $r5 $r2
+    set b32 $p0 0x1 eq u32 $r3 0x0
+    $p0 bra #div
+sum:
+    ld b32 $r6 ca g[$r5]
+    mul rn f32 $r6 $r6 $r6
+    add rn f32 $r10 $r10 $r6
+    add b32 $r5 $r5 0x4
+    add b32 $r3 $r3 -0x1
+    set b32 $p0 0x1 ne u32 $r3 0x0
+    $p0 bra #sum
+div:
+    mov b32 $r40 $r10
+    cvt rn f32 $r41 u32 c0[hd]
+.include inc/fdiv.kasi
+    add rn f32 $r40 $r42 c0[eps]
+.include inc/fsqrt.kasi
+    mov b32 $r41 $r42
+    mov b32 $r40 0x3f800000
+.include inc/fdiv.kasi
+    set b32 $p0 0x1 eq u32 $r0 0x0
+    $p0 st b32 s[0x0] $r42
+scale:
+    bar sync 0x0 0x0 0x1
+    ld b32 $r13 s[0x0]
+    mov b32 $r3 c0[hd]
+    add b32 $r3 $r3 0x7f
+    shr u32 $r3 $r3 clamp 0x7
+    mov b32 $r4 $r0
+    set b32 $p0 0x1 eq u32 $r3 0x0
+    $p0 exit
+sloop:
+    set $p1 0x1 lt u32 $r4 c0[hd]
+    shl b32 $r5 $r4 clamp 0x2
+    add b32 $r6 $r5 $r2
+    $p1 ld b32 $r7 ca g[$r6]
+    add b32 $r8 $r5 c0[w]
+    $p1 ld b32 $r8 ca g[$r8]
+    mul rn f32 $r7 $r7 $r13
+    mul rn f32 $r7 $r7 $r8
+    $p1 st b32 wb g[$r6] $r7
+    add b32 $r4 $r4 0x80
+    add b32 $r3 $r3 -0x1
+    set b32 $p0 0x1 ne u32 $r3 0x0
+    $p0 bra #sloop
+    exit

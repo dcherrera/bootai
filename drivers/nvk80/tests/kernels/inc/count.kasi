@@ -1,0 +1,8 @@
+// count.kasi (test_kepas): $r1 += 1 three times in a loop; included twice, its label must be two labels
+    mov b32 $r2 0x3
+cnt%:
+    add b32 $r1 $r1 0x1
+    add b32 $r2 $r2 -0x1
+    set b32 $p0 0x1 ne u32 $r2 0x0
+    $p0 bra #cnt%
+.include nest.kasi

@@ -1,0 +1,21 @@
+// silu_mul.kas: g[i] = fast_silu(g[i]) * u[i] (model/qwen2.c's SwiGLU step), fast_silu exactly
+// (fsilu.kasi: BootAI's expf, a correctly rounded division); grid = ceil(n / 256).
+.kernel silu_mul
+.block 256
+.param u64 g          // f32 [n], in place
+.param u64 u          // f32 [n]
+.param u32 n
+    mov b32 $r0 $tidx
+    mov b32 $r1 $ctaidx
+    add b32 $r0 (shl $r1 0x8) $r0
+    set $p0 0x1 ge u32 $r0 c0[n]
+    $p0 exit
+    shl b32 $r2 $r0 clamp 0x2
+    add b32 $r3 $r2 c0[g]
+    ld b32 $r39 ca g[$r3]
+    add b32 $r4 $r2 c0[u]
+    ld b32 $r10 ca g[$r4]
+.include inc/fsilu.kasi
+    mul rn f32 $r42 $r42 $r10          // fast_silu(g) * u
+    st b32 wb g[$r3] $r42
+    exit

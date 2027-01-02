@@ -1,0 +1,80 @@
+// rope.kas: RoPE on q and k (model/rope.c, rotate_half pairs i and i + half of each head) from the
+// position's cos/sin rows, then K and V into the layer's cache at the position's slot (kv_cache.c's
+// append): the rotated k goes to kc[slot], v is copied to vc[slot]; q is rotated in place.
+//   x0 = h[i], x1 = h[i + half]: h[i] = x0 * cos - x1 * sin; h[i + half] = x1 * cos + x0 * sin
+// State words: [1] slot, [4] the cos row, [5] the sin row (device addresses). One thread per pair:
+// grid = ceil((nq + nkv) * half / 256); half = hd / 2 a power of two (lhalf = its log2).
+.kernel rope
+.block 256
+.param u64 q          // f32 [nq * hd]
+.param u64 k          // f32 [nkv * hd]
+.param u64 v          // f32 [nkv * hd]
+.param u64 kc         // f32 [maxlen * kvdim]: this layer's K cache
+.param u64 vc         // f32 [maxlen * kvdim]
+.param u64 state
+.param u32 nq
+.param u32 nkv
+.param u32 lhalf
+    mov b32 $r0 $tidx
+    mov b32 $r1 $ctaidx
+    add b32 $r0 (shl $r1 0x8) $r0      // g
+    mov b32 $r2 c0[state]
+    ld b32 $r3 cg g[$r2+0x4]           // slot
+    ld b32 $r4 cg g[$r2+0x10]          // cos row
+    ld b32 $r5 cg g[$r2+0x14]          // sin row
+    mov b32 $r6 c0[lhalf]
+    mov b32 $r7 0x1
+    shl b32 $r7 $r7 clamp $r6          // half
+    shl b32 $r8 $r7 clamp 0x1          // hd
+    mov b32 $r9 c0[nkv]
+    mul $r9 u32 $r9 u32 $r8            // kvdim
+    mul $r10 u32 $r3 u32 $r9           // slot * kvdim
+    set $p0 0x1 lt u32 $r0 $r9         // v[g] -> vc[slot * kvdim + g]
+    add b32 $r11 $r10 $r0
+    shl b32 $r11 $r11 clamp 0x2
+    add b32 $r11 $r11 c0[vc]
+    shl b32 $r12 $r0 clamp 0x2
+    add b32 $r12 $r12 c0[v]
+    $p0 ld b32 $r13 ca g[$r12]
+    $p0 st b32 wb g[$r11] $r13
+    shr u32 $r14 $r0 clamp $r6         // head
+    add b32 $r15 $r7 -0x1
+    and b32 $r15 $r0 $r15              // i
+    mov b32 $r16 c0[nq]
+    mov b32 $r17 c0[nkv]
+    add b32 $r17 $r17 $r16
+    set $p1 0x1 ge u32 $r14 $r17
+    $p1 exit
+    set $p2 0x1 lt u32 $r14 $r16       // a q head; else a k head
+    sub b32 $r18 $r14 $r16
+    selp b32 $r18 $r14 $r18 $p2        // the head within its array
+    mul $r19 u32 $r18 u32 $r8
+    add b32 $r19 $r19 $r15
+    shl b32 $r19 $r19 clamp 0x2        // (head * hd + i) * 4
+    mov b32 $r20 c0[q]
+    mov b32 $r21 c0[k]
+    selp b32 $r20 $r20 $r21 $p2
+    add b32 $r20 $r20 $r19             // &h[i]
+    shl b32 $r21 $r7 clamp 0x2         // half * 4
+    add b32 $r22 $r20 $r21             // &h[i + half]
+    ld b32 $r23 ca g[$r20]             // x0
+    ld b32 $r24 ca g[$r22]             // x1
+    shl b32 $r25 $r15 clamp 0x2
+    add b32 $r26 $r4 $r25
+    ld b32 $r26 ca g[$r26]             // cos
+    add b32 $r27 $r5 $r25
+    ld b32 $r27 ca g[$r27]             // sin
+    mul rn f32 $r28 $r23 $r26
+    mul rn f32 $r29 $r24 $r27
+    add rn f32 $r28 $r28 neg $r29      // x0 * cos - x1 * sin
+    mul rn f32 $r30 $r24 $r26
+    mul rn f32 $r31 $r23 $r27
+    add rn f32 $r30 $r30 $r31          // x1 * cos + x0 * sin
+    shl b32 $r32 $r10 clamp 0x2
+    add b32 $r32 $r32 $r19
+    add b32 $r32 $r32 c0[kc]           // k: the cache slot
+    selp b32 $r32 $r20 $r32 $p2        // q: in place
+    add b32 $r33 $r32 $r21
+    st b32 wb g[$r32] $r28
+    st b32 wb g[$r33] $r30
+    exit
