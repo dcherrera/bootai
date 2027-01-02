@@ -96,7 +96,7 @@ spid=$!
     -serial file:"$log" 2>"$OUT/qemu-netload-$mode.err" </dev/null &
 pid=$!
 
-reply= models= running=0 lrc=1
+reply= models= running=0 lrc=1 wall_ms=0
 for (( t = 0; t < TIMEOUT; t++ )); do
     kill -0 "$pid" 2>/dev/null || break
     if grep -q "HTTP server listening" "$log" 2>/dev/null; then
@@ -118,9 +118,12 @@ for (( t = 0; t < TIMEOUT; t++ )); do
             reply=$(cat "$OUT/stream.txt")
             break
         fi
-        reply=$(curl -s --max-time 120 -H 'Content-Type: application/json' \
+        reply=$(curl -s --max-time 120 -w '\n%{time_total}' -H 'Content-Type: application/json' \
             -d '{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":8}' \
             "http://127.0.0.1:$HPORT/v1/chat/completions")
+        # the request's wall time (curl), against the inference_ms the node reports
+        wall_ms=$(printf '%s\n' "$reply" | tail -1 | awk '{ printf "%d", $1 * 1000 }')
+        reply=$(printf '%s\n' "$reply" | sed '$d')
         break
     fi
     sleep 1
@@ -128,11 +131,22 @@ done
 if (( pid > 0 )); then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi
 if (( spid > 0 )); then kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; fi
 
+# The node's own clock (calibrated TSC): the inference_ms it reports lies inside the request's
+# wall time and covers most of it (the forward is nearly all of a request). A fixed-GHz guess
+# misses by the host/guest clock ratio.
+timing_ok() {
+    local inf
+    inf=$(printf '%s' "$reply" | sed -n 's/.*"inference_ms":\([0-9]*\).*/\1/p')
+    echo "  timing: inference_ms ${inf:-none}, wall ${wall_ms} ms"
+    [[ -n $inf ]] && (( inf > 0 && inf <= wall_ms && inf * 2 >= wall_ms ))
+}
+
 ok=0
 case $mode in
 ok)
     grep -q "model: sha256 ok" "$log" && grep -q "netload: loaded" "$log" &&
-        [[ $reply == *'"content"'* && $models == *'"id":"bootai-m"'* ]] && ok=1 ;;
+        [[ $reply == *'"content"'* && $models == *'"id":"bootai-m"'* ]] &&
+        timing_ok && ok=1 ;;
 corrupt)
     grep -q "sha256 MISMATCH on model.btw" "$log" && ! grep -q "netload: loaded" "$log" &&
         grep -q "HTTP server listening" "$log" && ok=1 ;;

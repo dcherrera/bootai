@@ -11,6 +11,7 @@
  */
 
 #include "efi.h"
+#include "http_fetch.h"
 #include "model_fetch.h"
 #include "model/model.h"
 
@@ -41,8 +42,8 @@ static inline uint64_t rdtsc(void) {
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return ((uint64_t)hi << 32) | lo;
 }
-/* Dell E6510 Core i5-560M: ~2.53 GHz */
-#define CYCLES_PER_MS 2530000ULL
+/* TSC ticks per ms: ba_tsc_per_ms() (http_fetch.c), measured against a Stall, so the ms and tok/s
+   below are true on any CPU (a fixed 2.53 GHz read 1.4x high on a 1.8 GHz node) */
 
 /* ---- Freestanding helpers ---- */
 
@@ -523,8 +524,8 @@ void api_chat_completions(const char *body, int body_len, http_response *resp) {
     gen_buf[gen_pos] = '\0';
 
     /* Compute timing metrics */
-    uint64_t prefill_ms = (t_prefill_end - t_prefill_start) / CYCLES_PER_MS;
-    uint64_t decode_ms  = (t_decode_end - t_decode_start) / CYCLES_PER_MS;
+    uint64_t prefill_ms = (t_prefill_end - t_prefill_start) / ba_tsc_per_ms();
+    uint64_t decode_ms  = (t_decode_end - t_decode_start) / ba_tsc_per_ms();
     uint64_t prefill_tps = prefill_ms > 0 ? (uint64_t)n_prompt * 1000 / prefill_ms : 0;
     uint64_t decode_tps  = decode_ms > 0 ? (uint64_t)n_gen * 1000 / decode_ms : 0;
     uint64_t total_ms = prefill_ms + decode_ms;
