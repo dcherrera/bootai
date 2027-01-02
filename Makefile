@@ -409,7 +409,7 @@ test-nvk80: $(NVK80_TEST_SRC) $(wildcard drivers/nvk80/*.h) drivers/nvk80/tests/
 	./build/test/test_nvk80_gr
 	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_kbin $(NVK80_KBIN_TEST_SRC) -lm
 	./build/test/test_nvk80_kbin
-	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_matvec $(NVK80_MV_TEST_SRC)
+	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_matvec $(NVK80_MV_TEST_SRC) -lm
 	./build/test/test_nvk80_matvec
 	cc -std=c11 -Wall -Wextra -Werror -O1 -o build/test/test_nvk80_init drivers/nvk80/tests/test_init.c $(NVK80_INIT_SRC)
 	./build/test/test_nvk80_init
