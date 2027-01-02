@@ -16,6 +16,7 @@
 #include "ba_ap.h"
 #include "efi/ba_entropy.h"
 #include "efi/ssh_server.h"
+#include "efi/ba_reload.h"
 
 /* Printf (provided by uefi_libc.c) */
 int uefi_printf(const char *fmt, ...);
@@ -155,6 +156,12 @@ static void u64_to_str(char *buf, uint64_t val) {
 /* ---- Model + Tokenizer (loaded once, persists across infer calls) ---- */
 /* Non-static so api.c can access them for HTTP API inference */
 ba_model     *g_model = 0;
+
+/* Free the loaded model (before a hot reload hands the memory to the next image) */
+void ba_release_model(void) {
+    if (g_model) ba_model_free(g_model);
+    g_model = 0;
+}
 ba_tokenizer *g_tok   = 0;
 
 #define MODEL_PATH "\\rwkvos\\model.btw"
@@ -1660,7 +1667,17 @@ int ba_exec_cmd(const char *line) {
 
     /* version — build date */
     if (str_eq(line, "version")) {
-        efi_print_ascii("  BootAI, built " __DATE__ " " __TIME__ "\r\n");
+        ba_reload_version();
+        return 0;
+    }
+
+    /* reload [--watchdog S] | reload --install: the image staged by `push` (SSH; ssh plan 5.2) */
+    if (str_eq(line, "reload") || str_starts_with(line, "reload ")) {
+        if (g_api_context) {
+            efi_print_ascii("  reload: over SSH or at the keyboard only\r\n");
+            return 0;
+        }
+        ba_reload_cmd(line + 6, 0);
         return 0;
     }
 
@@ -1782,6 +1799,9 @@ static void __attribute__((used)) app_main(void) {
     } else {
         efi_print_ascii("  Filesystem: unavailable\r\n");
     }
+
+    /* started by a hot reload? (the handoff record; logs where we came from) */
+    ba_reload_boot();
 
     /* Report reclaimed memory */
     if (ba_mem_pool_regions() > 0) {

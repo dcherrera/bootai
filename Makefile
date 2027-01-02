@@ -36,7 +36,7 @@ NVK80_SRC = $(addprefix drivers/nvk80/, nv_pci.c nv_chip.c nv_clk.c nv_rom.c nv_
 # Phase 1: EFI layer only (console + input + memory)
 EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_tcp_api.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c efi/ba_ap.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c \
             $(NVK80_SRC) efi/nvk80_efi.c \
-            efi/ssh_server.c efi/ba_entropy.c ssh/ba_ssh_transport.c ssh/ba_ssh_auth.c ssh/ba_ssh_channel.c \
+            efi/ssh_server.c efi/ba_reload.c efi/ba_entropy.c ssh/ba_ssh_transport.c ssh/ba_ssh_auth.c ssh/ba_ssh_channel.c \
             ssh/ba_ssh_wire.c ssh/ba_ssh_keys.c ssh/ba_chachapoly_ssh.c ssh/ba_drbg.c \
             efi/crypto/monocypher.c efi/crypto/monocypher-ed25519.c efi/crypto/ba_mlkem.c
 
@@ -85,7 +85,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-check-relocs nvk80-fuc nvk80-nvinit test-nvk80-fuc nvk80-kepas test-nvk80-kepas test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-gpu
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-check-relocs nvk80-fuc nvk80-nvinit test-nvk80-fuc nvk80-kepas test-nvk80-kepas test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-fwd test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-reload test-qemu-gpu
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -125,6 +125,12 @@ bootai-p4.efi: $(PHASE4_OBJ) efi/uefi.lds $(CHECK_RELOCS)
 	$(link_efi)
 
 efi: all_bootai.efi
+
+# `version` names the commit (rebuilt every time: one small file)
+BA_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)$(shell git diff --quiet HEAD 2>/dev/null || echo -dirty)
+efi/ba_reload.o: CFLAGS += -DBA_BUILD_COMMIT='"$(or $(BA_COMMIT),unknown)"'
+efi/ba_reload.o: .FORCE
+.PHONY: .FORCE
 
 all_bootai.efi: $(ALL_OBJ) efi/uefi.lds $(CHECK_RELOCS)
 	$(link_efi)
@@ -517,6 +523,12 @@ test-ssh-session: test/host/ssh/test_ssh_session.c test/host/ssh/ssh_test_client
 	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o build/test/test_ssh_session test/host/ssh/test_ssh_session.c test/host/ssh/ssh_test_client.c $(SSH_CORE_SRC)
 	./build/test/test_ssh_session
 
+# direct-tcpip channels and held commands (ssh plan 4.7)
+test-ssh-fwd: test/host/ssh/test_ssh_fwd.c test/host/ssh/ssh_test_client.c test/host/ssh/ssh_test_client.h $(SSH_CORE_SRC) $(SSH_CORE_HDR)
+	@mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o build/test/test_ssh_fwd test/host/ssh/test_ssh_fwd.c test/host/ssh/ssh_test_client.c $(SSH_CORE_SRC)
+	./build/test/test_ssh_fwd
+
 build/test/ssh_host_server: test/host/ssh/ssh_host_server.c $(SSH_CORE_SRC) $(SSH_CORE_HDR)
 	mkdir -p build/test
 	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o $@ test/host/ssh/ssh_host_server.c $(SSH_CORE_SRC)
@@ -535,7 +547,7 @@ test-ssh-drbg: test/host/ssh/test_ssh_drbg.c ssh/ba_drbg.c ssh/ba_drbg.h $(SSH_C
 	cc -std=c11 -Wall -Wextra -Werror -O1 -g $(SSH_SAN) -I . -o build/test/test_ssh_drbg test/host/ssh/test_ssh_drbg.c ssh/ba_drbg.c $(SSH_CRYPTO_SRC)
 	./build/test/test_ssh_drbg
 
-test-ssh: test-ssh-crypto test-ssh-mlkem test-ssh-session test-ssh-openssh test-ssh-drbg
+test-ssh: test-ssh-crypto test-ssh-mlkem test-ssh-session test-ssh-fwd test-ssh-openssh test-ssh-drbg
 
 clean:
 	rm -f $(ALL_OBJ) $(ALL_OBJ:.o=.d) $(PHASE1_OBJ) $(PHASE3_OBJ) $(PHASE4_OBJ) \
@@ -546,9 +558,17 @@ clean:
 test-qemu-gpu: all_bootai.efi
 	test/qemu/gpu_boot.sh
 
+# push + hot reload in headless QEMU (ssh plan 5.5): cycles, refusals, install, a returning and a hanging image
+build/test/pe_entry_patch: test/host/reload/pe_entry_patch.c
+	@mkdir -p build/test
+	cc -std=c11 -Wall -Wextra -Werror -O1 -o $@ $<
+test-qemu-reload: all_bootai.efi build/test/pe_entry_patch
+	test/qemu/reload_boot.sh
+
 test-qemu-ssh: all_bootai.efi
 	test/qemu/ssh_boot.sh repl
 	test/qemu/ssh_boot.sh serve
+	test/qemu/ssh_boot.sh tunnel
 	test/qemu/ssh_boot.sh rng
 	test/qemu/ssh_boot.sh jitter
 	test/qemu/ssh_boot.sh off
