@@ -572,6 +572,7 @@ static void command_chat(void) {
         efi_print_ascii("  Thinking");
         for (int i = 0; i < n_prompt; i++) {
             logits = ba_model_forward(g_model, &tokens[i], 1);
+            if (!logits) break;
             if ((i + 1) % 5 == 0) efi_print_ascii(".");
         }
         efi_print_ascii("\r\n\r\n");
@@ -581,7 +582,7 @@ static void command_chat(void) {
         int recent_tokens[64];
         int n_recent = 0;
         int stopped = 0;
-        for (int i = 0; i < cfg.max_tokens; i++) {
+        for (int i = 0; logits && i < cfg.max_tokens; i++) {
             /* Check for ESC key (non-blocking) */
             EFI_INPUT_KEY stop_key;
             if (efi_read_key(&stop_key) == EFI_SUCCESS) {
@@ -611,6 +612,7 @@ static void command_chat(void) {
             }
             n_gen++;
             logits = ba_model_forward(g_model, &next, 1);
+            if (!logits) break;
         }
 
         if (stopped) efi_print_ascii("\r\n  [stopped]\r\n");

@@ -8,6 +8,11 @@
  *   gpu qwen N layer [T]       one layer (plus the final norm and lm_head) for T tokens beside a
  *                              one-layer CPU copy: q, the K/V cache slot, attention, up, silu*up, x,
  *                              the norm and the logits compared as bits at every token
+ *   gpu qwen N check [T]       the whole model beside a CPU copy: a chat prompt, then T greedy tokens
+ *                              (on past an end of turn); every token's logits as bits, the tokens,
+ *                              tok/s of both
+ *   gpu qwen N on | off        chat, /v1 and the REPL run on the die (ba_model_forward's hook)
+ *   gpu qwen N prof            the last token's per-kernel GPU time and GB/s
  *   gpu qwen N                 status
  */
 
@@ -207,6 +212,120 @@ out:
     g_buf = 0;
 }
 
+static int argmax(const float *l, int n) {
+    int m = 0;
+    for (int i = 1; i < n; i++)
+        if (l[i] > l[m]) m = i;
+    return m;
+}
+
+static void check(int die, uint64_t T) {
+    static const char prompt[] = "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
+                                 "<|im_start|>user\nWhat is a GPU? Answer in two sentences.<|im_end|>\n<|im_start|>assistant\n";
+    if (ready_model(die)) return;
+    if (!g_tok) { efi_print_ascii("  gpu qwen check: no vocabulary loaded\r\n"); return; }
+    ba_model cpu;
+    int *tok = uefi_malloc(4096 * sizeof(int)), n = 0, same_tok = 1;
+    char *text = uefi_malloc(8192);
+    if (!tok || !text || cpu_copy(&cpu, g_model->config.n_layers)) { efi_print_ascii("  gpu qwen check: out of memory\r\n"); goto out; }
+    n = ba_tokenizer_encode(g_tok, prompt, tok, 4096);
+    if (T > (uint64_t)(4096 - (n > 0 ? n : 0))) T = (uint64_t)(4096 - (n > 0 ? n : 0));
+    if (n <= 0) { efi_print_ascii("  gpu qwen check: the prompt did not encode\r\n"); goto out_cpu; }
+    ba_model_reset(g_model);
+    gq_use(g_model);
+    uint64_t pre_cpu = 0, pre_die = 0, dec_cpu = 0, dec_die = 0, lbad = 0, first_bad = 0, steps = 0;
+    int tl = 0, total = n + (int)T, vocab = g_gq.vocab;
+    for (int i = 0; i < total; i++) {
+        int t = tok[i];
+        uint64_t t0 = tsc();
+        ba_qwen_forward(&cpu, t);
+        uint64_t a = us_since(t0);
+        t0 = tsc();
+        if (gq_step(g_model, t)) { efi_print_ascii("  gpu qwen check: "); efi_print_ascii(g_gq_why); efi_print_ascii("\r\n"); break; }
+        uint64_t b = us_since(t0);
+        if (i < n) { pre_cpu += a; pre_die += b; } else { dec_cpu += a; dec_die += b; }
+        steps++;
+        int diff = 0;
+        for (int j = 0; j < vocab && !diff; j++) diff = bits(cpu.ws.logits[j]) != bits(g_model->ws.logits[j]);
+        if (diff && !lbad++) first_bad = (uint64_t)i;
+        if (i + 1 >= n && i + 1 < total) {   /* the next token: greedy on each side */
+            int c = argmax(cpu.ws.logits, vocab), d = argmax(g_model->ws.logits, vocab);
+            if (c != d) same_tok = 0;
+            tok[i + 1] = c;   /* on past an end of turn: T tokens, for long contexts */
+        }
+    }
+    tl = ba_tokenizer_decode(g_tok, tok + n, total > n ? total - n : 0, text, 8191);
+    text[tl > 0 ? tl : 0] = 0;
+    uint64_t gen = total > n ? (uint64_t)(total - n) : 0;
+    say("  gpu qwen check: die %llu, %llu prompt tokens + %llu greedy tokens, %llu steps\r\n", (uint64_t)die, (uint64_t)n, gen, steps);
+    if (!lbad) say("    logits: bit-exact at all %llu steps\r\n", steps, 0, 0, 0);
+    else say("    logits: differ at %llu of %llu steps (first at step %llu)\r\n", lbad, steps, first_bad, 0);
+    efi_print_ascii(same_tok ? "    tokens: identical (greedy, CPU and die)\r\n" : "    tokens: DIFFER\r\n");
+    say("    prefill: cpu %llu ms, die %llu ms; decode: cpu %llu ms, die %llu ms\r\n", pre_cpu / 1000u, pre_die / 1000u,
+        dec_cpu / 1000u, dec_die / 1000u);
+    if (dec_cpu && dec_die && gen > 1)
+        say("    decode tok/s x100: cpu %llu, die %llu\r\n", (gen - 1) * 100000000u / dec_cpu, (gen - 1) * 100000000u / dec_die, 0, 0);
+    if (pre_cpu && pre_die)
+        say("    prefill tok/s x100: cpu %llu, die %llu\r\n", (uint64_t)n * 100000000u / pre_cpu, (uint64_t)n * 100000000u / pre_die, 0, 0);
+    efi_print_ascii("    text: ");
+    efi_print_ascii(text);
+    efi_print_ascii("\r\n");
+    ba_model_reset(g_model);
+out_cpu:
+    cpu_free(&cpu);
+out:
+    uefi_free(tok);
+    uefi_free(text);
+}
+
+/* ---- chat and /v1 on the die ---- */
+
+static float *die_forward(ba_model *m, int token) {
+    if (!gq_ok(m)) {
+        efi_print_ascii("  gpu qwen: this model is not on the die; back to the CPU\r\n");
+        ba_model_forward_hook = 0;
+        return 0;
+    }
+    float *l = gq_forward(m, token);
+    if (!l) {
+        efi_print_ascii("  gpu qwen: ");
+        efi_print_ascii(g_gq_why);
+        efi_print_ascii("; back to the CPU\r\n");
+        ba_model_forward_hook = 0;
+    }
+    return l;
+}
+
+static void prof(int die) {
+    if (ready_model(die)) return;
+    if (!g_gq.tokens) { efi_print_ascii("  gpu qwen prof: run a token first\r\n"); return; }
+    static const int order[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    uint64_t ns[17] = { 0 }, by[17] = { 0 }, cnt[17] = { 0 }, all = 0, allb = 0;
+    for (uint32_t i = 0; i < gq_nodes(); i++) {
+        int k = gq_node_kind(i);
+        uint64_t t = nvk80_graph_node_ns(die, g_gq.graph, i);
+        ns[k] += t;
+        by[k] += gq_node_bytes(i);
+        cnt[k]++;
+        all += t;
+        allb += gq_node_bytes(i);
+    }
+    say("  gpu qwen prof: the last token, %llu launches, %llu us on the die (release to release), %llu MB moved\r\n",
+        gq_nodes(), all / 1000u, allb >> 20, 0);
+    for (unsigned j = 0; j < sizeof order / sizeof order[0]; j++) {
+        int k = order[j];
+        if (!cnt[k]) continue;
+        uint32_t node = 0;
+        for (uint32_t i = 0; i < gq_nodes(); i++) if (gq_node_kind(i) == k) { node = i; break; }
+        efi_print_ascii("    ");
+        efi_print_ascii(gq_node_name(node, 0));
+        uint64_t mbs = ns[k] ? by[k] * 1000u / ns[k] : 0;
+        say(": %llu x, %llu us, %llu.%02llu GB/s\r\n", cnt[k], ns[k] / 1000u, mbs / 1000u, (mbs % 1000u) / 10u);
+    }
+    if (g_gq.tokens)
+        say("    host: %llu tokens, %llu us a graph run (kick to release)\r\n", g_gq.tokens, g_gq.run_ns / g_gq.tokens / 1000u, 0, 0);
+}
+
 static int num(const char **s, uint64_t *v) {
     const char *p = *s;
     while (*p == ' ') p++;
@@ -247,13 +366,28 @@ void ba_gpu_qwen(const char *args) {
     } else if (word(&p, "layer")) {
         if (num(&p, &k) != 0) k = 8;
         layer(d, k);
+    } else if (word(&p, "check")) {
+        if (num(&p, &k) != 0) k = 32;
+        check(d, k);
+    } else if (word(&p, "on")) {
+        if (ready_model(d)) return;
+        ba_model_reset(g_model);
+        ba_model_forward_hook = die_forward;
+        efi_print_ascii("  gpu qwen: chat, /v1 and the REPL now run on the die\r\n");
+    } else if (word(&p, "off")) {
+        ba_model_forward_hook = 0;
+        if (g_model) ba_model_reset(g_model);
+        efi_print_ascii("  gpu qwen: back on the CPU\r\n");
+    } else if (word(&p, "prof")) {
+        prof(d);
     } else if (!*p || word(&p, "status")) {
         efi_print_ascii(g_model && gq_ok(g_model) ? "  gpu qwen: model on the die" : "  gpu qwen: model not on the die");
+        efi_print_ascii(ba_model_forward_hook ? "; forward on the die" : "; forward on the CPU");
         say("; %llu tokens run on the die\r\n", g_gq.tokens, 0, 0, 0);
     } else {
         goto usage;
     }
     return;
 usage:
-    efi_print_ascii("  gpu qwen N [math [K] | load | layer [T]]\r\n");
+    efi_print_ascii("  gpu qwen N [math [K] | load | layer [T] | check [T] | on | off | prof]\r\n");
 }

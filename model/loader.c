@@ -815,12 +815,14 @@ void ba_model_free(ba_model *m) {
 }
 
 void (*ba_model_yield)(void);
+float *(*ba_model_forward_hook)(ba_model *m, int token);
 
-/* ba_model_forward dispatches to architecture-specific forward */
+/* ba_model_forward dispatches to architecture-specific forward (or the hook: 0 on its failure) */
 float* ba_model_forward(ba_model *m, const int *tokens, int n_tokens) {
     float *logits = 0;
     for (int i = 0; i < n_tokens; i++) {
-        logits = ba_qwen_forward(m, tokens[i]);
+        logits = ba_model_forward_hook ? ba_model_forward_hook(m, tokens[i]) : ba_qwen_forward(m, tokens[i]);
+        if (!logits) return 0;
     }
     return logits;
 }
