@@ -1,0 +1,51 @@
+// fexp.kasi: $r42 = expf($r40) exactly as BootAI's expf (efi/uefi_libc.c): the Cody-Waite step and
+// the degree-6 polynomial, each multiply and add rounded on its own (no FMA), in its order.
+//   kf = x * inv_ln2; k = (int)kf, minus 1 if kf < 0 and (float)k != kf
+//   r = (x - k * ln2_hi) - k * ln2_lo
+//   p = 1 + r * (1 + r * (0.5 + r * (c3 + r * (c4 + r * (c5 + r * c6)))))
+//   p * 2^k (the bits (k + 127) << 23); x >= 88.72 -> inf, x <= -87.33 -> 0, NaN -> itself
+// Uses $r40-$r49 and $p4-$p5; $r40 is kept.
+    mov b32 $r43 0x3fb8aa3b            // 1.4426950408889634f
+    mul rn f32 $r43 $r40 $r43          // kf
+    cvt rzi s32 $r44 f32 $r43          // k = (int)kf
+    cvt rn f32 $r45 s32 $r44
+    set $p4 0x1 lt f32 $r43 0x0
+    set $p5 0x1 ne f32 $r45 $r43 and $p4
+    $p5 add b32 $r44 $r44 -0x1
+    cvt rn f32 $r45 s32 $r44           // (float)k
+    mov b32 $r46 0x3f317180            // ln2_hi 0.6931381225585938f
+    mul rn f32 $r46 $r45 $r46
+    mov b32 $r47 0x3717f7d1            // ln2_lo 9.058001005859191e-06f
+    mul rn f32 $r47 $r45 $r47
+    add rn f32 $r46 $r40 neg $r46
+    add rn f32 $r46 $r46 neg $r47      // r
+    mov b32 $r47 0x3ab60b61            // 0.0013888889f
+    mul rn f32 $r47 $r46 $r47
+    mov b32 $r48 0x3c088886            // 0.0083333310f
+    add rn f32 $r47 $r48 $r47
+    mul rn f32 $r47 $r46 $r47
+    mov b32 $r48 0x3d2aaaab            // 0.041666668f
+    add rn f32 $r47 $r48 $r47
+    mul rn f32 $r47 $r46 $r47
+    mov b32 $r48 0x3e2aaaab            // 0.16666667f
+    add rn f32 $r47 $r48 $r47
+    mul rn f32 $r47 $r46 $r47
+    mov b32 $r48 0x3f000000            // 0.5f
+    add rn f32 $r47 $r48 $r47
+    mul rn f32 $r47 $r46 $r47
+    mov b32 $r48 0x3f800000            // 1.0f
+    add rn f32 $r47 $r48 $r47
+    mul rn f32 $r47 $r46 $r47
+    add rn f32 $r47 $r48 $r47          // p
+    add b32 $r49 $r44 0x7f
+    shl b32 $r49 $r49 clamp 0x17
+    mul rn f32 $r42 $r47 $r49
+    mov b32 $r48 0x42b170a4            // 88.72f
+    set $p4 0x1 ge f32 $r40 $r48
+    mov b32 $r49 0x7f800000
+    $p4 mov b32 $r42 $r49
+    mov b32 $r48 0xc2aea8f6            // -87.33f
+    set $p4 0x1 le f32 $r40 $r48
+    $p4 mov b32 $r42 0x0
+    set $p4 0x1 nan f32 $r40 $r40
+    $p4 mov b32 $r42 $r40

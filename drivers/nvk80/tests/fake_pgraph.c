@@ -307,11 +307,14 @@ static void launch(uint64_t inst) {
         fake_pgraph.launch_err = FL_GRID;
         return;
     }
+    /* the die trapped LAUNCH (SKED, as for cb0) on a shared size of 16 bytes; Mesa aligns it to 0x100 */
+    if (l.shared & 0xffu) { fake_pgraph.launch_err = FL_SHARED; return; }
     uint32_t l1 = (q[20] >> 29) & 7u;   /* L1_CONFIGURATION: 16, 32, 48 KB directly addressable */
     if (l1 < 1 || l1 > 3 || l.shared > l1 * 0x4000u) { fake_pgraph.launch_err = FL_SHARED; return; }
     fake_sm_hook.bad_store = fake_pgraph.bad_index;
     fake_sm_hook.no_writes = fake_pgraph.no_writes;
     fake_sm_hook.stores = 0;
+    if (fake_pgraph.hang) { fake_pgraph.launch_err = FL_SM; return; }
     if (fake_sm_run(&l, &fake_pgraph.sm) != FSM_OK) { fake_pgraph.launch_err = FL_SM; return; }   /* a trap: never ends */
     fake_pgraph.ran_threads += (int)fake_pgraph.sm.threads;
     fake_pgraph.clock += 1000u + fake_pgraph.sm.insns;   /* a timestamp that moves forward with the work */

@@ -60,6 +60,7 @@ typedef struct {
     uint64_t clock;             /* the timestamp four-word releases carry */
     int      bad_index;         /* >= 0: that global store (in run order, per launch) writes a wrong word */
     int      no_writes;         /* the grid runs and releases but writes nothing */
+    int      hang;              /* LAUNCH never finishes (as a trapped grid): no release */
 } fake_pgraph_t;
 
 extern fake_pgraph_t fake_pgraph;

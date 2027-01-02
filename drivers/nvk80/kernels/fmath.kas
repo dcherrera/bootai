@@ -1,0 +1,44 @@
+// fmath.kas: the scalar float blocks the Qwen kernels use, one element per thread, to check them
+// against the CPU on many inputs (tests/test_fmath.c on the fake SM; `gpu qwen N math` on the die):
+//   op 0: out[i] = a[i] / b[i] (fdiv)     op 1: out[i] = sqrt(a[i]) (fsqrt)
+//   op 2: out[i] = expf(a[i]) (fexp)      op 3: out[i] = fast_silu(a[i]) (fsilu)
+// grid = ceil(n / 256); op is the same for the whole grid (a uniform branch).
+.kernel fmath
+.block 256
+.param u64 a
+.param u64 b
+.param u64 out
+.param u32 n
+.param u32 op
+    mov b32 $r0 $tidx
+    mov b32 $r1 $ctaidx
+    add b32 $r0 (shl $r1 0x8) $r0      // i
+    set $p0 0x1 ge u32 $r0 c0[n]
+    $p0 exit
+    shl b32 $r2 $r0 clamp 0x2
+    add b32 $r3 $r2 c0[a]
+    ld b32 $r40 ca g[$r3]
+    add b32 $r3 $r2 c0[b]
+    ld b32 $r41 ca g[$r3]
+    mov b32 $r39 $r40
+    mov b32 $r4 c0[op]
+    set b32 $p0 0x1 eq u32 $r4 0x1
+    $p0 bra #sqrt
+    set b32 $p0 0x1 eq u32 $r4 0x2
+    $p0 bra #exp
+    set b32 $p0 0x1 eq u32 $r4 0x3
+    $p0 bra #silu
+.include inc/fdiv.kasi
+    bra #store
+sqrt:
+.include inc/fsqrt.kasi
+    bra #store
+exp:
+.include inc/fexp.kasi
+    bra #store
+silu:
+.include inc/fsilu.kasi
+store:
+    add b32 $r3 $r2 c0[out]
+    st b32 wb g[$r3] $r42
+    exit

@@ -33,9 +33,28 @@ launches it: parameters into cb0, one QMD per launch from the header, up to 16 l
 each released with a timestamp. The host tests run launched kernels on `tests/fake_sm.c`, a
 functional GK110 SM for the forms kepas emits.
 
-Compute for the host (`nvk80.h`, `nv_compute.c`): `nvk80_matvec_q8` moves data through the copy engine
-into a VRAM region after the arena (256 MB, mapped into the channels' VM) and runs the Q8 matvec,
-the same float operations in the same order as BootAI's `matvec_q8`, so the result is bit-exact.
+A kernel may `.include FILE` (relative to itself); in an included file `%` becomes `_N` (N counts the
+includes), so a block with a loop can be included twice. `kernels/inc/` holds the float blocks the Qwen
+kernels share: `fdiv` and `fsqrt` (correctly rounded, integer only: the same bits as SSE's divss and
+sqrtss; `tests/fmath_ref.h` is their algorithm, checked against the host's FPU on every square root),
+`fexp` (BootAI's expf, operation for operation) and `fsilu`.
+
+    make test-nvk80-fmath-full   every non-negative finite square root and 200 M divisions (~2 min)
+
+The shim for a host's inference path (`nvk80.h`, `nv_shim.c`): a heap in VRAM after the arena, seen at
+the same addresses by every kernel (below 4 GB, mapped as it is handed out), uploads and downloads
+through the copy engine, a few words by PRAMIN (`nvk80_poke`), the built-in kernels by name, and
+launch graphs: launches recorded once, written to VRAM (a QMD, a cb0 and a release per launch, one
+push segment) at their first run, then replayed by one GPFIFO entry and one kick per run.
+`nvk80_matvec_q8` runs on the same heap. BootAI's Qwen on a die (`efi/gpu_qwen.c`) is one graph per
+token, the same float operations in the same order as `model/qwen2.c`:
+
+    kernels/embed.kas rmsnorm.kas qknorm.kas matvec_f32.kas matvec_q8.kas rope.kas attn.kas silu_mul.kas
+
+Found on the die (each now modeled in the fake): a QMD's shared memory size must be a multiple of 256
+(16 bytes trapped LAUNCH, as cb0 did), and `$nctaidx` does not read the grid's width (kernels take it
+as a parameter; the fake refuses `$ntid*` and `$nctaid*`).
+
     tools/nvk80/kepas_check.sh ENVYAS   re-run the envyas comparison (an envytools build, not in the repo)
 
 Bring-up on a die (in this order; each prints what it read back):
@@ -66,6 +85,11 @@ Bring-up on a die (in this order; each prints what it read back):
                            (BootAI's side, efi/gpu_matvec.c) BootAI's CPU matvec_q8 and kernels/matvec_q8.kas on
                            die N on the same weights, every output compared as bits; launch to launch, GB/s
     gpu gr N mvpatch K [LO HI]  debug: the next matvec loads with instruction K replaced (default: exit)
+    gpu qwen N math [K]    (efi/gpu_qwen_cmd.c) fdiv, fsqrt, fexp, fsilu on K inputs each against BootAI's
+                           divss, sqrtss, expf and fast_silu, as bits
+    gpu qwen N load        the loaded model's weights onto die N, the token graph recorded
+    gpu qwen N layer [T]   one layer + the final norm and lm_head beside a one-layer CPU copy, T tokens:
+                           q, the K/V cache slot, attention, up, silu*up, x, the norm, the logits as bits
 
     gpu devinit N parse    walk the scripts without running them; `make nvk80-nvinit` builds
                            build/nvk80/nvinit, which runs them over a VBIOS file against a register file

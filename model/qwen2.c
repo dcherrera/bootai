@@ -65,6 +65,9 @@ static inline float fast_silu(float x) {
     return x / (1.0f + expf(-x));
 }
 
+/* fast_silu for drivers/nvk80's kernel check (efi/gpu_qwen_cmd.c) */
+float ba_silu(float x) { return fast_silu(x); }
+
 static void fast_rms_norm(const float *x, const float *w, float *out,
                           int n, float eps) {
     /* SSE 4-wide sum of squares — dual accumulator to hide FP add latency */

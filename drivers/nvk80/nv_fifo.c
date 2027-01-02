@@ -248,6 +248,16 @@ int nv_chan_push(const nv_gpu *g, nv_chan *c, const uint32_t *w, uint32_t n) {
     return 0;
 }
 
+/* A GPFIFO entry for n method words already in VRAM at va (a push segment written once and run many
+ * times: nv_shim.c's graphs). Not yet kicked; the GPFIFO ring wraps as for nv_chan_push. 0 ok. */
+int nv_chan_push_ref(const nv_gpu *g, nv_chan *c, uint64_t va, uint32_t n) {
+    if (!n || n >= (1u << 21) || (va & 3u)) return -3;
+    nv_vram_wr32(g, c->gpfifo + c->gp_put * 8u, (uint32_t)va);
+    nv_vram_wr32(g, c->gpfifo + c->gp_put * 8u + 4, (uint32_t)(va >> 32) | (n << 10));
+    c->gp_put = (c->gp_put + 1u) & ((1u << NV_GP_LOG2) - 1u);
+    return 0;
+}
+
 /* Make the GPU fetch what was pushed (the file header says how). 0 ok, -1 a write refused,
  * -2 a wait timed out. */
 int nv_chan_kick(const nv_gpu *g, nv_chan *c) {

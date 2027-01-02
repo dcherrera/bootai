@@ -1,0 +1,7 @@
+// include.kas (test_kepas): the same block twice, each with its own label
+.kernel include
+.block 32
+    mov b32 $r1 0x0
+.include inc/count.kasi
+.include inc/count.kasi
+    exit

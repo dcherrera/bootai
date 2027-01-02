@@ -1,0 +1,2 @@
+// include_bad.kas (test_kepas): an include that is not there
+.include inc/none.kasi

@@ -1,0 +1,2 @@
+// nest.kasi (test_kepas): included from count.kasi
+    add b32 $r3 $r3 0x1

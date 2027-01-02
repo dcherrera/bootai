@@ -82,6 +82,7 @@ typedef struct {
 /* out[rows] = W_q8[rows, cols] @ x[cols] (model/qwen2.c; drivers/nvk80's matvec_q8 kernel repeats its
  * float order exactly, efi/gpu_matvec.c compares them) */
 void ba_matvec_q8(const float *x, const ba_q8_weight *q, float *out, int rows, int cols, int8_t *q8_buf);
+float ba_silu(float x);   /* model/qwen2.c's fast_silu */
 
 /* ---- Per-layer weights ---- */
 
@@ -213,6 +214,7 @@ float* ba_model_forward(ba_model *m, const int *tokens, int n_tokens);
 /* Called between the layers of a forward pass when set: lets the host serve
  * other work (BootAI: HTTP requests) while a generation runs */
 extern void (*ba_model_yield)(void);
+
 
 /* Sample next token from logits.
  * recent/n_recent: token history for repeat penalty (NULL/0 to disable). */

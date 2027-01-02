@@ -169,7 +169,8 @@ static void test_launch(void) {
     l.arg[1] = nv_arena_va(out);
     l.arg[2] = 0x1000;
     l.arg[3] = f2u(0.375f);
-    l.nargs = 4;
+    l.arg[4] = KX;
+    l.nargs = 5;
     l.launches = 3;
     int rc = nv_kmod_launch(g, r, k, &m, &l);
     if (fake_pgraph.launch_err) printf("    launch_err %d sm %s at 0x%llx\n", fake_pgraph.launch_err,
@@ -191,9 +192,9 @@ static void test_launch(void) {
     CHECK(!(q[24] >> 31), "QMD: four-word releases");
     CHECK(((q[45] >> 27) & 0x1f) == 1 && m.kb.barriers == 1, "QMD: one barrier (kitchen's bar sync 0)");
 
-    l.nargs = 3;
-    CHECK(nv_kmod_launch(g, r, k, &m, &l) != 0 && l.stage == NV_KERNEL_ALLOC, "wrong argument count: refused");
     l.nargs = 4;
+    CHECK(nv_kmod_launch(g, r, k, &m, &l) != 0 && l.stage == NV_KERNEL_ALLOC, "wrong argument count: refused");
+    l.nargs = 5;
     l.launches = NV_KLAUNCH_MAX + 1;
     CHECK(nv_kmod_launch(g, r, k, &m, &l) != 0, "too many launches: refused");
     l.launches = 1;

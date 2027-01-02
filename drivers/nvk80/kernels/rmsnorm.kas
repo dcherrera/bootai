@@ -1,0 +1,93 @@
+// rmsnorm.kas: out = x * (1 / sqrtf(sum_sq / n + eps)) * w, model/qwen2.c's fast_rms_norm exactly:
+//   sum_sq: 8 lanes (two SSE accumulators of 4), lane t adds x[8k + t]^2 for k < n / 8, each square
+//   rounded then added; t_l = acc0[l] + acc1[l]; sse_hsum: (t0 + t2) + (t1 + t3); then the last n % 8
+//   squares one by one; scale = 1 / sqrtf(sum_sq / n + eps) (correctly rounded division and root,
+//   fdiv.kasi and fsqrt.kasi); out[i] = (x[i] * scale) * w[i].
+// One CTA: warp 0 does the sum (lanes 0..7 own a lane each) and the scale, then all threads the rest.
+.kernel rmsnorm
+.block 256
+.shared 0x10
+.param u64 x          // f32 [n]
+.param u64 w          // f32 [n]
+.param u64 out        // f32 [n] (not x)
+.param u32 n
+.param f32 eps
+    mov b32 $r0 $tidx
+    set b32 $p0 0x1 ge u32 $r0 0x20
+    $p0 bra #scale                     // warps 1..7: straight to the barrier
+    mov b32 $r10 0x0                   // the lane's accumulator (+0.0, as _mm_setzero_ps)
+    mov b32 $r3 c0[n]
+    shr u32 $r3 $r3 clamp 0x3          // steps of 8
+    and b32 $r4 $r0 0x7
+    shl b32 $r5 $r4 clamp 0x2
+    add b32 $r5 $r5 c0[x]              // &x[t & 7]
+    set b32 $p1 0x1 lt u32 $r0 0x8
+    set b32 $p0 0x1 eq u32 $r3 0x0
+    $p0 bra #combine
+sumsq:
+    ld b32 $r6 ca g[$r5]
+    mul rn f32 $r6 $r6 $r6
+    $p1 add rn f32 $r10 $r10 $r6
+    add b32 $r5 $r5 0x20
+    add b32 $r3 $r3 -0x1
+    set b32 $p0 0x1 ne u32 $r3 0x0
+    $p0 bra #sumsq
+combine:
+    shfl bfly b32 0x1 $r11 $r10 0x4 0x1f
+    add rn f32 $r10 $r10 $r11          // t_l = acc0[l] + acc1[l]
+    shfl bfly b32 0x1 $r11 $r10 0x2 0x1f
+    add rn f32 $r10 $r10 $r11          // t0 + t2, t1 + t3
+    shfl bfly b32 0x1 $r11 $r10 0x1 0x1f
+    add rn f32 $r10 $r10 $r11          // sum_sq (lane 0)
+    mov b32 $r3 c0[n]
+    and b32 $r3 $r3 0x7
+    mov b32 $r5 c0[n]
+    and b32 $r5 $r5 0xfffffff8
+    shl b32 $r5 $r5 clamp 0x2
+    add b32 $r5 $r5 c0[x]
+    set b32 $p0 0x1 eq u32 $r3 0x0
+    $p0 bra #div
+tail:
+    ld b32 $r6 ca g[$r5]
+    mul rn f32 $r6 $r6 $r6
+    add rn f32 $r10 $r10 $r6
+    add b32 $r5 $r5 0x4
+    add b32 $r3 $r3 -0x1
+    set b32 $p0 0x1 ne u32 $r3 0x0
+    $p0 bra #tail
+div:
+    mov b32 $r40 $r10
+    cvt rn f32 $r41 u32 c0[n]
+.include inc/fdiv.kasi
+    add rn f32 $r40 $r42 c0[eps]       // sum_sq / n + eps
+.include inc/fsqrt.kasi
+    mov b32 $r41 $r42
+    mov b32 $r40 0x3f800000
+.include inc/fdiv.kasi
+    set b32 $p0 0x1 eq u32 $r0 0x0
+    $p0 st b32 s[0x0] $r42             // scale
+scale:
+    bar sync 0x0 0x0 0x1
+    ld b32 $r13 s[0x0]
+    mov b32 $r3 c0[n]
+    add b32 $r3 $r3 0xff
+    shr u32 $r3 $r3 clamp 0x8          // rounds of 256
+    mov b32 $r4 $r0
+    set b32 $p0 0x1 eq u32 $r3 0x0
+    $p0 exit
+sloop:
+    set $p1 0x1 lt u32 $r4 c0[n]
+    shl b32 $r5 $r4 clamp 0x2
+    add b32 $r6 $r5 c0[x]
+    $p1 ld b32 $r7 ca g[$r6]
+    add b32 $r6 $r5 c0[w]
+    $p1 ld b32 $r8 ca g[$r6]
+    mul rn f32 $r7 $r7 $r13            // (x * scale) ...
+    mul rn f32 $r7 $r7 $r8             // ... * w
+    add b32 $r6 $r5 c0[out]
+    $p1 st b32 wb g[$r6] $r7
+    add b32 $r4 $r4 0x100
+    add b32 $r3 $r3 -0x1
+    set b32 $p0 0x1 ne u32 $r3 0x0
+    $p0 bra #sloop
+    exit

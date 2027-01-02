@@ -219,8 +219,31 @@ static void test_layout(void) {
     }
 }
 
+/* .include: a block included twice gets its own labels (its '%' made _N), nested includes resolve
+ * relative to the including file, and a missing file is an error */
+static void test_include(void) {
+    char err[256];
+    char *src = kep_expand("drivers/nvk80/tests/kernels/include.kas", err, sizeof err);
+    char *flat = kep_expand("drivers/nvk80/tests/kernels/include_flat.kas", err, sizeof err);
+    kep_out a, b;
+    int ra = src ? kep_assemble(src, 0, &a, err, sizeof err) : -1, rb = flat ? kep_assemble(flat, 0, &b, err, sizeof err) : -1;
+    CHECK(ra == 0 && rb == 0, "both assemble");
+    CHECK(src && strstr(src, "cnt_0:") && strstr(src, "cnt_2:") && strstr(src, "#cnt_2") && !strchr(src, '%'),
+          "each inclusion's labels are its own");
+    CHECK(ra == 0 && rb == 0 && a.nwords == b.nwords && !memcmp(a.words, b.words, (size_t)a.nwords * 8u),
+          "the same words as the block written out by hand (each loop branches to its own label)");
+    if (ra == 0) kep_free(&a);
+    if (rb == 0) kep_free(&b);
+    free(src);
+    free(flat);
+    err[0] = 0;
+    CHECK(!kep_expand("drivers/nvk80/tests/kernels/include_bad.kas", err, sizeof err) && strstr(err, "none.kasi"),
+          "a missing include: an error naming it");
+}
+
 int main(void) {
     test_corpus();
+    test_include();
     test_fixture();
     test_bar();
     test_layout();

@@ -96,7 +96,8 @@ else
     out_has "no such die" && ok "clocks 0: no such die" || fail "clocks: $(cat "$K/out.txt")"
     for c in "falcon 0 probe" "falcon 0 ctxctl" "ring 0 start" "gr 0 on" "wr 0 0x200 0" \
              "devinit 0" "devinit 0 parse" "devinit 0 run" "gr 0 pgob" "vram 0" "vram 0 test 1" \
-             "mmu 0" "fifo 0" "fifo 0 init" "fifo 0 test" "ce 0 test" "ce 0 vram 8" "gr 0 ctx" "gr 0 compute" "gr 0 kernel" "gr 0 kernel 4" "matvec 0 64 64" "matvec 0 qwen"; do
+             "mmu 0" "fifo 0" "fifo 0 init" "fifo 0 test" "ce 0 test" "ce 0 vram 8" "gr 0 ctx" "gr 0 compute" "gr 0 kernel" "gr 0 kernel 4" "matvec 0 64 64" "matvec 0 qwen" \
+             "qwen 0" "qwen 0 math 64" "qwen 0 load" "qwen 0 layer 2"; do
         S gpu $c
         out_has "no such die" && ok "$c: no such die" || fail "$c: $(cat "$K/out.txt")"
     done

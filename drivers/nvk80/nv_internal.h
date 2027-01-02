@@ -363,7 +363,7 @@ int  nv_vm_flush(const nv_gpu *g, const nv_vm *vm, int hub_only);
 #define NV_GP_LOG2       9          /* 512 GPFIFO entries */
 #define NV_PB_BYTES      0x10000u
 #define NV_VA_ARENA      0x20000000ull   /* the arena in every channel's VM (VA != PA on purpose) */
-#define NV_VM_LIMIT      0x40000000ull
+#define NV_VM_LIMIT      0x100000000ull  /* 4 GB: the compute heap reaches up to it (nv_shim.c) */
 #define NV_BAR1_USERD_VA 0x00100000ull
 #define NV_BAR1_VA_LIMIT 0x01000000ull
 #define NV_TOP_MAX       16
@@ -402,6 +402,7 @@ int      nv_fifo_init(const nv_gpu *g);
 uint64_t nv_arena_va(uint64_t pa);
 int      nv_chan_new(const nv_gpu *g, int chid, int runl, nv_chan **out);
 int      nv_chan_push(const nv_gpu *g, nv_chan *c, const uint32_t *w, uint32_t n);
+int      nv_chan_push_ref(const nv_gpu *g, nv_chan *c, uint64_t va, uint32_t n);
 int      nv_chan_kick(const nv_gpu *g, nv_chan *c);
 uint32_t nv_push_sem_release(uint32_t *w, uint64_t va, uint32_t value);
 void     nv_fifo_state(const nv_gpu *g, int pbdma, nv_fifo_diag *d);
@@ -490,9 +491,8 @@ void      nv_cmd_grctx(int die, int compute);
 #define NV_FIXTURE_WORDS 2048        /* 16 CTAs x 128 threads */
 #define NV_TLS_PER_MP    0x20000u    /* 64 warps x a 0x800 call/return stack, Mesa's CRS size, no local memory */
 #define NV_TLS_MPS       16          /* room for every MP id of a GK110-class die (15 SMX) */
-#define NV_DATA_PA       0x02000000ull   /* compute data (nv_compute.c): VRAM after the arena */
-#define NV_DATA_BYTES    0x10000000ull   /* 256 MB */
-#define NV_DATA_VA       0x30000000ull   /* where the channels' VM maps it */
+#define NV_DATA_PA       0x02000000ull   /* the compute heap (nv_shim.c): VRAM after the arena */
+#define NV_DATA_VA       0x30000000ull   /* where the channels' VM sees it (up to 4 GB) */
 enum { NV_KBIN_OK, NV_KBIN_SHORT, NV_KBIN_MAGIC, NV_KBIN_VERSION, NV_KBIN_SIZE, NV_KBIN_SUM, NV_KBIN_CODE,
        NV_KBIN_SCHED, NV_KBIN_REGS, NV_KBIN_BLOCK, NV_KBIN_SHARED, NV_KBIN_LOCAL, NV_KBIN_CB0, NV_KBIN_PARAMS,
        NV_KBIN_CONST, NV_KBIN_NAME, NV_KBIN_NOMEM, NV_KBIN_BARRIERS };
@@ -523,7 +523,6 @@ typedef struct {
 typedef struct {
     int      stage, setup_done;
     uint32_t arena, gen;                  /* nv_arena_gen when made; bumped on every remake */
-    uint32_t data_gen;                    /* gen when the data region was mapped (nv_compute.c) */
     uint64_t code, qmd, sem, out, tls;    /* VRAM: code segment, QMDs and releases (16 B each), fixture out */
     uint32_t code_used, seq, sem_seen, words, good, first_bad, bad_val;
     uint64_t ns;                          /* the fixture's last run: kick to release */
@@ -550,6 +549,7 @@ int         nv_gr_kernel_n(const nv_gpu *g, nv_grctx *r, nv_kernel *k, uint32_t 
 void        nv_put_launch_times(const nv_klaunch *l);
 void        nv_cmd_kernel(int die, uint32_t launches, int one_word);
 void        nv_mv_patch(int die, uint32_t k, uint32_t lo, uint32_t hi);
+const nv_kbin *nv_shim_kbin(int die, int kernel);        /* a loaded built-in kernel; 0 = none */
 void     nv_cmd_fifo(int die, const char *op);
 
 /* ---- printing helpers (nv_cmd.c) ---- */
