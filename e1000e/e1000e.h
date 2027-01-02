@@ -18,6 +18,8 @@ EFI_STATUS e1000e_init(void);
 /* Status / MAC */
 int  e1000e_is_up(void);
 void e1000e_get_mac(uint8_t *mac);
+/* Stop DMA and bus mastering (before a hot reload) */
+void e1000e_shutdown(void);
 
 /* Phase 2: RX poll + interactive poll command */
 int  e1000e_rx_poll(uint8_t *buf, int buf_size, int *frame_len);

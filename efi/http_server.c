@@ -11,6 +11,7 @@
 #include "efi.h"
 #include "ns_net.h"
 #include "efi/ssh_server.h"
+#include "efi/http_vslot.h"
 #include "model/model.h"
 
 /* Printf (provided by uefi_libc.c) */
@@ -357,6 +358,8 @@ typedef struct {
     int         used;
     int         len;
     int         ready;      /* whole request in, waiting for its turn */
+    int         running;    /* its handler is running (a forwarded slot stays matched to it) */
+    int         v_eof;      /* forwarded: the client sent EOF */
     uint64_t    t0;
     char        buf[HTTP_REQ_BUF_SIZE];
 } http_slot;
@@ -393,17 +396,26 @@ static int http_pump(int nested) {
         s->conn.child_handle = 0;
         s->conn.ns_port = 0;
         s->conn.ns_conn = c;
+        s->conn.vconn = 0;
         s->used = 1;
         s->len = 0;
         s->ready = 0;
+        s->running = 0;
+        s->v_eof = 0;
         s->t0 = ns_now_ms();
         did = 1;
     }
 
     for (int i = 0; i < HTTP_SLOTS; i++) {
         http_slot *s = &g_slots[i];
-        if (!s->used || !s->conn.ns_conn) continue;   /* free, or running */
-        if (!s->ready) {
+        if (!s->used || s->running) continue;
+        if (!s->ready && s->conn.vconn) {
+            /* forwarded over SSH: ba_http_vslot_data filled buf */
+            if (s->len > 0) s->ready = http_request_ready(s->buf, s->len) || s->v_eof;
+            if (!s->ready && (s->v_eof || ns_now_ms() - s->t0 > HTTP_READ_MS)) {
+                tcp4_close(&s->conn); s->used = 0; did = 1; continue;
+            }
+        } else if (!s->ready) {
             int n = ns_tcp_read(s->conn.ns_conn, s->buf + s->len, HTTP_REQ_BUF_SIZE - 1 - s->len);
             if (n > 0) { s->len += n; did = 1; }
             if (n > 0 || s->len > 0) s->ready = http_request_ready(s->buf, s->len);
@@ -418,14 +430,58 @@ static int http_pump(int nested) {
         /* the slot is out of the loop while it runs, so a nested pump skips it */
         http_slot *run = s;
         tcp4_conn_t conn = run->conn;
-        run->conn.ns_conn = 0;
+        run->running = 1;
         g_busy++;
         http_handle(&conn, run->buf, run->len);
         g_busy--;
+        run->running = 0;
         run->used = 0;
         did = 1;
     }
     return did;
+}
+
+/* ---- Requests forwarded over SSH (direct-tcpip, efi/http_vslot.h) ---- */
+
+int ba_http_vslot_open(uint16_t port, void *vconn) {
+    if (!g_serve_port || port != g_serve_port) return -1;
+    for (int i = 0; i < HTTP_SLOTS; i++) {
+        http_slot *s = &g_slots[i];
+        if (s->used) continue;
+        s->conn.tcp4 = 0;
+        s->conn.child_handle = 0;
+        s->conn.ns_port = 0;
+        s->conn.ns_conn = 0;
+        s->conn.vconn = vconn;
+        s->used = 1;
+        s->len = 0;
+        s->ready = 0;
+        s->running = 0;
+        s->v_eof = 0;
+        s->t0 = ns_now_ms();
+        return i;
+    }
+    return -1;
+}
+
+void ba_http_vslot_data(int slot, const uint8_t *d, size_t n) {
+    if (slot < 0 || slot >= HTTP_SLOTS) return;
+    http_slot *s = &g_slots[slot];
+    if (!s->used || !s->conn.vconn || s->running || s->ready) return;
+    size_t room = (size_t)(HTTP_REQ_BUF_SIZE - 1 - s->len);
+    if (n > room) n = room;
+    for (size_t i = 0; i < n; i++) s->buf[s->len + i] = (char)d[i];
+    s->len += (int)n;
+}
+
+void ba_http_vslot_end(int slot, int eof) {
+    if (slot < 0 || slot >= HTTP_SLOTS) return;
+    http_slot *s = &g_slots[slot];
+    if (!s->used || !s->conn.vconn) return;
+    if (eof) { s->v_eof = 1; return; }
+    if (s->running) return;                 /* its sends fail; the handler closes it */
+    tcp4_close(&s->conn);
+    s->used = 0;
 }
 
 void ba_http_pump(void) {
@@ -441,7 +497,7 @@ static void http_serve_ns(uint16_t port) {
         efi_print_ascii("  ERROR: failed to start listener\r\n");
         return;
     }
-    for (int i = 0; i < HTTP_SLOTS; i++) g_slots[i].used = 0;
+    for (int i = 0; i < HTTP_SLOTS; i++) g_slots[i].used = g_slots[i].running = 0;
     g_serve_port = port;
     ba_model_yield = ba_http_pump;   /* /api and /health between layers of a generation */
     efi_print_ascii("  HTTP server listening. Press any key to stop.\r\n");
@@ -464,7 +520,7 @@ static void http_serve_ns(uint16_t port) {
     }
 
     for (int i = 0; i < HTTP_SLOTS; i++)
-        if (g_slots[i].used && g_slots[i].conn.ns_conn) tcp4_close(&g_slots[i].conn);
+        if (g_slots[i].used && !g_slots[i].running) tcp4_close(&g_slots[i].conn);
     ns_tcp_unlisten(port);
     g_serve_port = 0;
     ba_model_yield = 0;
