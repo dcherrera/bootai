@@ -51,3 +51,8 @@ drivers/nvk80/tools/fucasm_isa.c transcribes the falcon instruction tables of en
 fucasm follows easm/envyas's syntax and layout rules. Used under the MIT licence; the full text is in
 drivers/nvk80/tools/fucasm_isa.c. The test kernel's words in drivers/nvk80/nv_kernel.c were assembled
 with envyas -m gk110 (envytools f102b823) and checked with envydis; no envytools code is in the repo.
+Copyright (C) 2012 Christoph Bumiller
+drivers/nvk80/tools/kepas_isa.c transcribes GK110 instruction forms and operand fields of envydis/gk110.c
+(tabc, tabi, tabm and their operand tables), and kepas takes envyas's GK110 syntax and first-match rule;
+the MIT notice is in the file. drivers/nvk80/tests/ref/kepas_corpus.envyas is envyas's output
+(envytools f102b823) for the corpus, the reference the host test compares with.

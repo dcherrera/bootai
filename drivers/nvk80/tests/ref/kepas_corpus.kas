@@ -1,0 +1,167 @@
+sched 0x3f 0x3f 0x3f 0x3f 0x3f 0x3f 0x3f
+sched 0x20 0x21 0x28 0x2f 0x3f 0x04 0x00
+top:
+bra #top
+$p0 bra #top
+(not $p3) bra #fwd
+bra 0x100
+exit
+$p1 exit
+(not $p6) exit
+and b32 $r1 $r2 0xf
+or b32 $r3 $r4 0x80000000
+xor b32 $r5 $r6 0x5a5a0000
+mov2 b32 $r7 $r8 0x1
+and b32 $r1 not $r2 not 0xff
+add b32 $r0 (shl $r1 0x7) 0x1000
+add b32 $r9 (shl $r10 0x1f) 0xffffffff
+ld u8 $r5 ca g[$r2+0x10]
+ld s8 $r5 ca g[$r2]
+ld u16 $r5 cg g[$r2-0x10]
+ld s16 $r5 cs g[$r2+0x7ffffff0]
+ld b32 $r5 cv g[$r2d+0x4]
+ld b64 $r4d ca g[$r2]
+ld b128 $r4q ca g[$r8d+0x10]
+$p2 ld b32 $r5 ca g[$r2]
+st u8 wb g[$r2+0x10] $r5
+st s8 cg g[$r2] $r5
+st b32 wb g[$r2] $r4
+st b32 cs g[$r2d+0x8] $r4
+st b64 wt g[$r2] $r4d
+st b128 wb g[$r2] $r4q
+(not $p0) st b32 wb g[$r2] $r4
+add b32 $r1 $r1 0x10
+add b32 $r1 $r1 -0x1
+add b32 $r1 $r1 0xffffffff
+subr b32 $r1 $r2 0x7
+add sat b32 $r1 $r2 0x7
+add b32 $r1 $r255 0x3
+sub b32 $r1 $r2 0x4
+sub b32 $r1 $r2 -0x80000
+subr b32 $r1 $r2 0x7ffff
+addpo b32 $r1 $r2 0x3
+sub sat b32 $r1 $r2 0x4
+sub b32 $r3 (shl $r4 0x2) 0x10
+subr b32 $r3 (shl $r4 0x1f) -0x1
+shr u32 $r1 $r1 clamp 0x4
+shr s32 $r1 $r1 wrap 0x1f
+mul $r1 u32 $r2 u32 0x300
+mul high $r1 s32 $r2 s32 -0x3
+mul $r1 s32 $r2 u32 0x7ffff
+shl b32 $r7 $r1 clamp 0x4
+shl b32 $r7 $r1 wrap 0x3f
+add rn f32 $r1 $r2 0x3f800000
+add ftz sat rm f32 $r1 neg abs $r2 0xbf800000
+add rz f32 $r1 $r2 0x0
+mul rn f32 $r1 $r2 0x40000000
+mul ftz fmz sat rp f32 $r1 $r2 0x3f000000
+set b32 $p0 0x1 lt u32 $r1 0x10
+set b32 $p0 0x1 le u32 $r1 0x10
+set b32 $p1 $p2 ge s32 $r1 -0x1
+set b32 $p0 0x1 ne u32 $r1 0x0 and $p1
+set b32 $p0 0x1 eq s32 $r1 0x5 or not $p2
+set b32 $p0 0x1 true u32 $r1 0x0 xor $p3
+bar sync 0x0 0x0 0x1
+bar sync $r1 $r2 $p1
+nop
+$p0 nop
+mov b32 $r0 $tidx
+mov b32 $r1 $ctaidx
+mov b32 $r2 $laneid
+mov b32 $r3 $ntidx
+mov b32 $r4 $nctaidx
+mov b32 $r5 $clocklo
+mov b32 $r6 $tidy
+mov b32 $r7 $ctaidy
+set $p0 0x1 lt u32 $r1 $r2
+set $p0 $p1 lt u32 $r1 $r2
+set $p0 0x1 gt s32 $r1 c0[0x40]
+set $p0 0x1 lt u32 $r1 $r2 and $p1
+set $p0 0x1 lt u32 $r1 $r2 and not $p1
+set $p0 0x1 false s32 $r1 $r2 or $p4
+set $p5 0x1 eq u32 $r1 c3[0xfffc] xor not $p6
+set $p0 0x1 lt f32 $r1 $r2
+set ftz $p0 0x1 lt f32 $r1 $r2
+set $p0 0x1 gt f32 $r1 $r2
+set $p0 $p1 geu f32 neg abs $r1 neg abs $r2
+set $p0 0x1 nan f32 $r1 c0[0x8] and $p2
+shr u32 $r1 $r2 clamp $r3
+shr s32 $r1 $r2 wrap c0[0x4]
+add b32 $r1 $r1 $r2
+add b32 $r1 $r1 c0[0x20]
+sub b32 $r1 $r2 $r3
+subr b32 $r1 $r2 c1[0x10]
+add sat b32 $r1 $r2 $r3
+addpo b32 $r1 $r2 $r3
+add b32 $r0 (shl $r1 0x7) $r0
+add b32 $r2 (shl $r0 0x2) $r2
+sub b32 $r2 (shl $r0 0x1f) c0[0x8]
+mul $r1 u32 $r2 u32 $r3
+mul high $r1 s32 $r2 s32 c0[0x4]
+mul $r1 u32 $r2 s32 $r3
+and b32 $r4 $r4 $r0
+or b32 $r4 not $r4 $r0
+xor b32 $r4 $r4 $r0
+xor b32 $r4 $r4 not c0[0x10]
+mov2 b32 $r4 $r4 $r0
+shl b32 $r1 $r2 clamp $r3
+shl b32 $r1 $r2 wrap c0[0xc]
+add rn f32 $r6 $r6 $r7
+add rm f32 $r6 $r6 $r7
+add rp f32 $r6 $r6 $r7
+add rz f32 $r6 $r6 $r7
+add ftz sat rn f32 $r6 neg abs $r6 neg abs $r7
+add rn f32 $r6 $r6 c0[0x10]
+mul rn f32 $r6 $r6 $r7
+mul rz f32 $r6 $r6 $r7
+mul div2 rn f32 $r6 $r6 $r7
+mul mul8 ftz fmz sat rn neg f32 $r6 $r6 $r7
+mul rn f32 $r1 $r2 c0[0x8]
+mov b32 $r2 c0[0x0]
+mov b32 $r2 c0[0x8]
+mov b32 $r5 c1[0x4]
+mov b32 $r5 $r6
+mov b32 $r5 c15[0x100]
+selp b32 $r1 $r2 $r3 $p0
+selp b32 $r1 $r2 c0[0x4] not $p1
+selp b32 $r1 $r2 $r3 0x1
+cvt rni s32 $r1 f32 $r2
+cvt rzi u32 $r1 f32 $r2
+cvt ftz rmi s16 $r1 neg abs f32 $r2
+cvt rpi u16 $r1 f16 $r2
+cvt rn f32 $r6 s32 $r5
+cvt rn f32 $r6 s8 $r5
+cvt rn f32 $r6 u8 $r5
+cvt rz f32 $r6 u32 $r5
+cvt rm f32 $r6 s16 $r5
+cvt rp f32 $r6 neg abs u16 $r5
+cvt rn f16 $r6 s32 $r5
+cvt rn f32 $r6 s32 c0[0x4]
+mov b32 $r1 0x12345678
+mov b32 $r1 0x0
+mov b32 $r1 0xffffffff
+shfl idx b32 $p1 $r3 $r4 0x3 0x1f
+shfl bfly b32 0x1 $r3 $r4 0x1 0x1f
+shfl down b32 0x1 $r3 $r4 0x10 0x1fff
+shfl up b32 $p0 $r3 $r4 $r5 $r6
+shfl idx b32 0x1 $r3 $r4 $r5 0x1c1f
+ld u8 $r5 s[$r2+0x10]
+ld s8 $r5 s[$r2]
+ld u16 $r5 s[$r2+0x2]
+ld s16 $r5 s[$r2-0x2]
+ld b32 $r5 s[$r2+0x10]
+ld b32 $r5 s[0x10]
+ld b32 $r5 s[$r2-0x10]
+ld b64 $r4d s[$r2+0x8]
+ld b128 $r4q s[$r2]
+st u8 s[$r2+0x10] $r5
+st b32 s[$r2+0x10] $r5
+st b32 s[0x7ffffc] $r5
+st b64 s[$r2] $r4d
+st b128 s[$r2] $r4q
+$p1 st b32 s[$r2] $r5
+membar cta
+membar gl
+membar sys
+fwd:
+exit
