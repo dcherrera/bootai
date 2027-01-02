@@ -295,14 +295,16 @@ void nv_cmd_ram(int die, const char *verb, uint32_t khz) {
         cmd_pause(g);
     } else if (verb[0] == 'i') {
         const char *why = "";
-        if (nv_ram_init(r, &why) != 0) {
+        int rc = nv_ram_init(r, &why);
+        if (rc < 0) {
             say("    ram init: ");
             say(why);
             say("\r\n");
             return;
         }
         g_rd[die].inited = 1;
-        say("    ram init: rammap scripts run, link-training patterns loaded\r\n");
+        say(rc ? "    ram init: the memory is on the mempll already: done before that switch, not again\r\n"
+               : "    ram init: rammap scripts run, link-training patterns loaded\r\n");
     } else if (verb[0] == 'p') {
         plan_all(die, r, khz, 0, 1);
     } else {
@@ -326,7 +328,7 @@ void nv_cmd_reclock(int die, int boot) {
     if (!to) return;
     if (!g_rd[die].inited) {
         const char *why = "";
-        if (nv_ram_init(r, &why) != 0) {
+        if (nv_ram_init(r, &why) < 0) {
             say("    ram init: ");
             say(why);
             say("\r\n");

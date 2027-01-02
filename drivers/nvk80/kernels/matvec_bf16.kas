@@ -1,0 +1,151 @@
+// matvec_bf16.kas: out[rows] = W[rows, cols] @ x[cols] with bf16 weights, model/qwen2.c's matvec_f32 float
+// order exactly (the weights are bf16 values widened exactly: w << 16 / w & 0xffff0000): 8 lanes, lane m
+// adds row[j+m] * x[j+m] for j = 0, 8, ... while j + 7 < cols, each product rounded then added;
+// t_l = acc0[l] + acc1[l]; (t0 + t2) + (t1 + t3); then sum += row[j] * x[j] for each column left; with
+// add != 0, out[row] = sum + add[row].
+//
+// Lane-major layout (the host writes it, efi/gpu_qwen.c): G = cols / 8 groups, T = ceil(G / 8) trips.
+// A row is T * 128 bytes, then 16 for the cols % 8 tail if any: trip k holds, for lane m = 0..7, the 8
+// bf16 of lane m for groups 8k .. 8k+7 (16 bytes). Groups past G are +0.0 and their x too: each adds a
+// +0.0 product to an accumulator that started at +0.0 and cannot be -0.0, so it changes nothing. Thread m
+// of a row's 8 reads its 8 with one 128-bit load; the 8 threads read the trip's 128 bytes together.
+// x sits in shared memory in the same order (x[(8k + g) * 8 + m] at (64k + 8m + g) * 4), the tail after it.
+// 256 threads = 32 rows per CTA. The caller keeps to: cols even, T * 256 + 32 <= 32 KB (cols <= 8128),
+// stride = T * 128 (+ 16 with a tail), grid = ceil(rows / 32), addresses below 4 GB.
+.kernel matvec_bf16
+.block 256
+.shared 0x8000
+.param u64 w          // bf16, lane-major [rows * stride]
+.param u64 x          // f32 [cols]
+.param u64 out        // f32 [rows]
+.param u64 add        // f32 [rows], or 0
+.param u32 rows
+.param u32 cols
+.param u32 stride     // bytes a row
+    mov b32 $r0 $tidx
+    mov b32 $r1 $ctaidx
+    and b32 $r2 $r0 0x7                // m
+    shr u32 $r3 $r0 clamp 0x3
+    add b32 $r3 (shl $r1 0x5) $r3      // row = ctaid * 32 + tid / 8
+    set $p1 0x1 ge u32 $r3 c0[rows]
+    mov b32 $r7 c0[cols]
+    shr u32 $r8 $r7 clamp 0x3          // G
+    add b32 $r9 $r8 0x7
+    shr u32 $r9 $r9 clamp 0x3          // T
+    and b32 $r10 $r7 0x7               // tail
+    shl b32 $r11 $r9 clamp 0x6         // T * 64: the lane-major slots
+    add b32 $r12 $r11 $r10             // slots to fill
+    add b32 $r13 $r12 0xff
+    shr u32 $r13 $r13 clamp 0x8        // passes of 256, the same for every thread (no divergent branch)
+    mov b32 $r6 $r0                    // this thread's slot
+    set b32 $p0 0x1 eq u32 $r13 0x0
+    $p0 bra #xdone
+xload:
+    set $p5 0x1 lt u32 $r6 $r12        // a slot to fill
+    set $p3 0x1 lt u32 $r6 $r11        // in the lane-major part (else the tail)
+    shr u32 $r14 $r6 clamp 0x6         // k
+    and b32 $r15 $r6 0x7               // g
+    add b32 $r14 (shl $r14 0x3) $r15   // group = 8k + g
+    shr u32 $r15 $r6 clamp 0x3
+    and b32 $r15 $r15 0x7              // m
+    add b32 $r16 (shl $r14 0x3) $r15   // its column: 8 group + m
+    sub b32 $r17 $r6 $r11
+    add b32 $r17 (shl $r8 0x3) $r17    // a tail slot's column: 8G + i
+    (not $p3) mov b32 $r16 $r17
+    set $p4 0x1 lt u32 $r14 $r8 or not $p3   // an x to load: a real group, or the tail
+    $p4 set $p4 0x1 lt u32 $r6 $r12          // ... and a slot at all
+    mov b32 $r18 0x0                   // +0.0 for the groups past G
+    mov b32 $r15 c0[x]
+    add b32 $r15 (shl $r16 0x2) $r15
+    $p4 ld b32 $r18 ca g[$r15]
+    shl b32 $r15 $r6 clamp 0x2
+    $p5 st b32 s[$r15] $r18
+    add b32 $r6 $r6 0x100
+    add b32 $r13 $r13 -0x1
+    set b32 $p0 0x1 ne u32 $r13 0x0
+    $p0 bra #xload
+xdone:
+    bar sync 0x0 0x0 0x1
+    $p1 exit
+    mul $r30 u32 $r3 u32 c0[stride]
+    add b32 $r30 $r30 c0[w]            // the row
+    add b32 $r4 (shl $r2 0x4) $r30     // &trip 0, lane m
+    shl b32 $r5 $r2 clamp 0x5          // x: lane m's 8 at 32 m
+    mov b32 $r31 0x0                   // the lane's accumulator (+0.0)
+    set b32 $p0 0x1 eq u32 $r9 0x0
+    mov b32 $r13 $r9
+    $p0 bra #reduce
+main:
+    ld b128 $r16q ca g[$r4]            // 8 bf16: lane m, groups 8k .. 8k+7
+    ld b128 $r20q s[$r5]
+    ld b128 $r24q s[$r5+0x10]
+    shl b32 $r28 $r16 clamp 0x10
+    mul rn f32 $r28 $r28 $r20
+    add rn f32 $r31 $r31 $r28
+    and b32 $r29 $r16 0xffff0000
+    mul rn f32 $r29 $r29 $r21
+    add rn f32 $r31 $r31 $r29
+    shl b32 $r28 $r17 clamp 0x10
+    mul rn f32 $r28 $r28 $r22
+    add rn f32 $r31 $r31 $r28
+    and b32 $r29 $r17 0xffff0000
+    mul rn f32 $r29 $r29 $r23
+    add rn f32 $r31 $r31 $r29
+    shl b32 $r28 $r18 clamp 0x10
+    mul rn f32 $r28 $r28 $r24
+    add rn f32 $r31 $r31 $r28
+    and b32 $r29 $r18 0xffff0000
+    mul rn f32 $r29 $r29 $r25
+    add rn f32 $r31 $r31 $r29
+    shl b32 $r28 $r19 clamp 0x10
+    mul rn f32 $r28 $r28 $r26
+    add rn f32 $r31 $r31 $r28
+    and b32 $r29 $r19 0xffff0000
+    mul rn f32 $r29 $r29 $r27
+    add rn f32 $r31 $r31 $r29
+    add b32 $r4 $r4 0x80
+    add b32 $r5 $r5 0x100
+    add b32 $r13 $r13 -0x1
+    set b32 $p0 0x1 ne u32 $r13 0x0
+    $p0 bra #main
+reduce:
+    shfl bfly b32 0x1 $r21 $r31 0x4 0x1f
+    add rn f32 $r31 $r31 $r21          // t_l = acc0[l] + acc1[l]
+    shfl bfly b32 0x1 $r21 $r31 0x2 0x1f
+    add rn f32 $r31 $r31 $r21          // t0 + t2, t1 + t3
+    shfl bfly b32 0x1 $r21 $r31 0x1 0x1f
+    add rn f32 $r31 $r31 $r21          // sum
+    set b32 $p0 0x1 eq u32 $r10 0x0
+    $p0 bra #epi
+    shl b32 $r4 $r9 clamp 0x7
+    add b32 $r4 $r4 $r30               // the tail's bf16, after the trips
+    shl b32 $r5 $r11 clamp 0x2         // its x, after the lane-major slots
+    mov b32 $r6 0x0                    // i
+tail:
+    shr u32 $r14 $r6 clamp 0x1
+    add b32 $r14 (shl $r14 0x2) $r4
+    ld b32 $r16 ca g[$r14]             // the word holding tail element i
+    and b32 $r15 $r6 0x1
+    set b32 $p2 0x1 eq u32 $r15 0x0
+    $p2 shl b32 $r28 $r16 clamp 0x10   // even: the low half
+    (not $p2) and b32 $r28 $r16 0xffff0000
+    add b32 $r14 (shl $r6 0x2) $r5
+    ld b32 $r20 s[$r14]
+    mul rn f32 $r28 $r28 $r20
+    add rn f32 $r31 $r31 $r28
+    add b32 $r6 $r6 0x1
+    set $p0 0x1 lt u32 $r6 $r10
+    $p0 bra #tail
+epi:
+    mov b32 $r6 c0[add]
+    set b32 $p0 0x1 eq u32 $r6 0x0
+    $p0 bra #store
+    add b32 $r6 (shl $r3 0x2) $r6
+    ld b32 $r7 ca g[$r6]
+    add rn f32 $r31 $r31 $r7           // + add[row]
+store:
+    mov b32 $r4 c0[out]
+    add b32 $r4 (shl $r3 0x2) $r4
+    set b32 $p3 0x1 eq u32 $r2 0x0
+    $p3 st b32 wb g[$r4] $r31
+    exit

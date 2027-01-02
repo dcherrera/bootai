@@ -30,6 +30,8 @@
 #include "attn.h"
 #include "silu_mul.h"
 #include "clock.h"
+#include "matvec_bf16.h"
+#include "embed_bf16.h"
 
 #define SUBC_CP                1
 #define CP_SERIALIZE           0x0110
@@ -38,10 +40,14 @@
 #define STAGE_BYTES            0x00400000u
 #define HEAP_TOP               (0x100000000ull - NV_DATA_VA)   /* bytes of heap below VA 4 GB */
 #define NODE_WORDS             6
+/* Each graph slot's QMDs sit at a fixed place at the heap's bottom, never handed out: SKED writes its own
+ * words (48..51, at times more) into the last graph's QMDs when the next graph first runs, so memory that
+ * held QMDs must only ever hold QMDs (on the die they landed on the next load's weights). */
+#define QMD_POOL               ((uint64_t)NVK80_GRAPHS * NVK80_GRAPH_NODES * NV_QMD_WORDS * 4u)
 
 /* the built-in kernels by index (if-chains, no table of pointers: the driver's objects carry no
  * absolute relocations, check-nvk80-got) */
-#define NIMAGES 10
+#define NIMAGES 12
 static int image(int i, const char **name, const uint8_t **img, uint32_t *n) {
 #define IMG(k, s, a) if (i == k) { *name = s; *img = a; *n = sizeof a; return 0; }
     IMG(0, "fmath", nvkb_fmath)
@@ -54,6 +60,8 @@ static int image(int i, const char **name, const uint8_t **img, uint32_t *n) {
     IMG(7, "attn", nvkb_attn)
     IMG(8, "silu_mul", nvkb_silu_mul)
     IMG(9, "clock", nvkb_clock)
+    IMG(10, "matvec_bf16", nvkb_matvec_bf16)
+    IMG(11, "embed_bf16", nvkb_embed_bf16)
 #undef IMG
     return -1;
 }
@@ -111,7 +119,8 @@ static heap *heap_of(int die) {
     heap *h = &g_heap[die];
     if (h->gen != k->gen) {
         h->gen = k->gen;
-        h->top = h->mapped = 0;
+        h->top = QMD_POOL;
+        h->mapped = 0;
         for (int i = 0; i < NIMAGES; i++) h->mod[i].gen = 0;
         for (int i = 0; i < NVK80_GRAPHS; i++) h->gr[i].used = 0;
     }
@@ -126,14 +135,14 @@ uint32_t nvk80_gen(int die) {
 int nvk80_heap_reset(int die) {
     heap *h = heap_of(die);
     if (!h) return -1;
-    h->top = 0;
+    h->top = QMD_POOL;
     for (int i = 0; i < NVK80_GRAPHS; i++) h->gr[i].used = 0;
     return 0;
 }
 
 uint64_t nvk80_heap_used(int die) {
     heap *h = heap_of(die);
-    return h ? h->top : 0;
+    return h ? h->top - QMD_POOL : 0;   /* handed out: the QMD pool is not */
 }
 
 uint64_t nvk80_heap_mark(int die) { return die >= 0 && die < NV_MAX_GPUS ? g_heap[die].top : 0; }
@@ -305,10 +314,10 @@ static int seal(int die, heap *h, graph *gr) {
         uint32_t c = (h->mod[gr->node[j].kernel].kb.cb0_bytes + 0xffu) & ~0xffu;
         if (c > stride) stride = c;
     }
-    nvk80_ptr q = nvk80_alloc(die, (uint64_t)gr->n * NV_QMD_WORDS * 4u), c = nvk80_alloc(die, (uint64_t)gr->n * stride);
-    nvk80_ptr s = nvk80_alloc(die, (uint64_t)gr->n * 16u), p = nvk80_alloc(die, (uint64_t)gr->n * NODE_WORDS * 4u);
-    if (!q || !c || !s || !p) return say("graph: the heap is full");
-    gr->qmd = pa_of(q);
+    nvk80_ptr c = nvk80_alloc(die, (uint64_t)gr->n * stride), s = nvk80_alloc(die, (uint64_t)gr->n * 16u);
+    nvk80_ptr p = nvk80_alloc(die, (uint64_t)gr->n * NODE_WORDS * 4u);
+    if (!c || !s || !p) return say("graph: the heap is full");
+    gr->qmd = NV_DATA_PA + (uint64_t)(gr - h->gr) * NVK80_GRAPH_NODES * NV_QMD_WORDS * 4u;
     gr->cb0 = pa_of(c);
     gr->sem = pa_of(s);
     gr->seg = pa_of(p);
@@ -408,3 +417,5 @@ int nvk80_launch(int die, int kernel, const uint32_t grid[3], const uint64_t *ar
     nvk80_heap_release(die, mark);
     return rc;
 }
+
+

@@ -1,0 +1,46 @@
+// embed_bf16.kas: x[i] = embed[token][i] widened from bf16 (exact), the table in matvec_bf16's lane-major
+// layout (a tied embedding is the lm_head): element i of a row is group g = i / 8, lane m = i % 8, at
+// byte (g / 8) * 128 + m * 16 + (g % 8) * 2, or in the tail (16 bytes after the trips) when g >= cols / 8.
+// token from the per-token state words (state[0]); grid = ceil(n / 256). Predicated, no divergent branch.
+.kernel embed_bf16
+.block 256
+.param u64 embed      // bf16, lane-major [vocab * stride]
+.param u64 x          // f32 [n]
+.param u64 state      // u32: token, ...
+.param u32 n
+.param u32 stride     // bytes a row
+    mov b32 $r0 $tidx
+    mov b32 $r1 $ctaidx
+    add b32 $r0 (shl $r1 0x8) $r0      // i
+    set $p0 0x1 ge u32 $r0 c0[n]
+    $p0 exit
+    mov b32 $r2 c0[state]
+    ld b32 $r3 cg g[$r2]               // token
+    mul $r4 u32 $r3 u32 c0[stride]
+    add b32 $r4 $r4 c0[embed]          // the row
+    mov b32 $r5 c0[n]
+    shr u32 $r5 $r5 clamp 0x3          // G
+    shr u32 $r6 $r0 clamp 0x3          // g
+    set $p1 0x1 ge u32 $r6 $r5         // in the tail
+    shr u32 $r7 $r6 clamp 0x3          // g / 8
+    shl b32 $r7 $r7 clamp 0x7
+    and b32 $r8 $r0 0x7                // m (in the tail: i - 8G)
+    add b32 $r7 (shl $r8 0x4) $r7
+    and b32 $r9 $r6 0x7                // g % 8
+    add b32 $r7 (shl $r9 0x1) $r7      // byte in the row (lane-major part)
+    add b32 $r10 $r5 0x7
+    shr u32 $r10 $r10 clamp 0x3        // T
+    shl b32 $r10 $r10 clamp 0x7        // the tail starts after T * 128 bytes
+    add b32 $r10 (shl $r8 0x1) $r10    // byte in the row (tail)
+    $p1 mov b32 $r7 $r10
+    add b32 $r4 $r4 $r7
+    and b32 $r9 $r4 0xfffffffc         // its word
+    ld b32 $r10 ca g[$r9]
+    and b32 $r11 $r4 0x2
+    set b32 $p2 0x1 eq u32 $r11 0x0
+    $p2 shl b32 $r12 $r10 clamp 0x10   // the low half
+    (not $p2) and b32 $r12 $r10 0xffff0000
+    shl b32 $r13 $r0 clamp 0x2
+    add b32 $r13 $r13 c0[x]
+    st b32 wb g[$r13] $r12
+    exit

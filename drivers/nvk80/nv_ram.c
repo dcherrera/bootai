@@ -523,7 +523,12 @@ static int init_rd_wr(nv_ram *r, int run_scripts, const char **why) {
     return 0;
 }
 
-int nv_ram_init(nv_ram *r, const char **why) { return init_rd_wr(r, 1, why); }
+/* once a boot, at the boot clock: with the memory already on the mempll (a switch ran, then this image was
+ * reloaded) the init was done before that switch, and its scripts must not run again under it: 1 */
+int nv_ram_init(nv_ram *r, const char **why) {
+    if ((nv_rd32(r->g, 0x1373f4) & 3) == 2) return 1;
+    return init_rd_wr(r, 1, why);
+}
 
 /* nv_wr_allowed: the FB controller and partitions, the memory PLLs and their selects, the PMU's output
  * register (the FB pause). Not 0x1620/0x26f0: clearing them cut BAR0 (see NV_MX_ENTER). */

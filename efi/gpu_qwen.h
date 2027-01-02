@@ -15,7 +15,8 @@
 #define GQ_MAX_LAYERS 64
 
 typedef struct {
-    nvk80_ptr data, scales;          /* Q8: int8 + f32 per row; f32: data only */
+    nvk80_ptr data, scales;          /* Q8: int8 + f32 per row; f32 or bf16: data only */
+    uint32_t  bf16_stride;           /* bf16, matvec_bf16's lane-major layout: bytes a row; 0 = not bf16 */
 } gq_mat;
 
 typedef struct {
@@ -28,7 +29,9 @@ typedef struct {
     uint32_t   gen;                  /* nvk80_gen when loaded: a new gr ctx drops it */
     ba_model  *m;
     int        c, nq, nkv, hd, half, lhalf, q_dim, kv_dim, ffn, vocab, n_layers, maxlen, q8, qk_norm, bias;
-    int        k_embed, k_rms, k_qkn, k_mvf, k_mvq, k_rope, k_attn, k_silu;
+    int        k_embed, k_rms, k_qkn, k_mvf, k_mvq, k_rope, k_attn, k_silu, k_mvb, k_embb;
+    uint32_t   embed_stride;         /* the embedding in bf16 (lane-major) when it is the tied head; 0 = f32 */
+    uint64_t   bf16_mats, f32_mats;  /* matrices that went up as bf16, as f32 */
     nvk80_ptr  embed, ln_out, state, rope_cos, rope_sin, rope_spare;
     nvk80_ptr  x, ln, q, k, v, attn, gate, up, logits;
     gq_mat     head;                 /* lm_head: f32 (the tied embedding) or Q8 */
@@ -61,3 +64,7 @@ uint64_t    gq_node_bytes(uint32_t node);
  * position and logits (the checks run the die beside a CPU copy) */
 void        gq_use(ba_model *m);
 extern const char *g_gq_why;
+uint64_t gq_verify(uint32_t *first_t, uint64_t *first_off, uint32_t *want, uint32_t *got);   /* 0 = the die holds what went up */
+uint32_t gq_uploads(void);
+/* 1 = every matrix as f32 even where its values are bf16 (gpu qwen N load f32: the A/B) */
+extern int gq_no_bf16;

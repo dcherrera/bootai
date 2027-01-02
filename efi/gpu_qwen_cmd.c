@@ -4,13 +4,16 @@
  *
  *   gpu qwen N math [K]        the kernels' float blocks (fmath.kas) on K inputs each (default 1 M):
  *                              divss, sqrtss, BootAI's expf, fast_silu, as bits
- *   gpu qwen N load            the loaded model's weights onto die N, the token graph recorded
+ *   gpu qwen N load [f32]      the loaded model's weights onto die N (bf16 where they are bf16 values; f32: all
+ *                              f32), the token graph recorded
  *   gpu qwen N layer [T]       one layer (plus the final norm and lm_head) for T tokens beside a
  *                              one-layer CPU copy: q, the K/V cache slot, attention, up, silu*up, x,
  *                              the norm and the logits compared as bits at every token
  *   gpu qwen N check [T]       the whole model beside a CPU copy: a chat prompt, then T greedy tokens
  *                              (on past an end of turn); every token's logits as bits, the tokens,
  *                              tok/s of both
+ *   gpu qwen N verify          every tensor that went up as is, read back and compared with the host's
+ *                              bytes (bf16 matrices are rewritten on the way, so not those)
  *   gpu qwen N on | off        chat, /v1 and the REPL run on the die (ba_model_forward's hook)
  *   gpu qwen N prof            the last token's per-kernel GPU time and GB/s
  *   gpu qwen N                 status
@@ -234,6 +237,7 @@ static void check(int die, uint64_t T) {
     ba_model_reset(g_model);
     gq_use(g_model);
     uint64_t pre_cpu = 0, pre_die = 0, dec_cpu = 0, dec_die = 0, lbad = 0, first_bad = 0, steps = 0;
+    uint64_t bad_n = 0, bad_j = 0, bad_c = 0, bad_d = 0;
     int tl = 0, total = n + (int)T, vocab = g_gq.vocab;
     for (int i = 0; i < total; i++) {
         int t = tok[i];
@@ -245,9 +249,16 @@ static void check(int die, uint64_t T) {
         uint64_t b = us_since(t0);
         if (i < n) { pre_cpu += a; pre_die += b; } else { dec_cpu += a; dec_die += b; }
         steps++;
-        int diff = 0;
-        for (int j = 0; j < vocab && !diff; j++) diff = bits(cpu.ws.logits[j]) != bits(g_model->ws.logits[j]);
-        if (diff && !lbad++) first_bad = (uint64_t)i;
+        int diff = 0, fj = -1;
+        for (int j = 0; j < vocab; j++)
+            if (bits(cpu.ws.logits[j]) != bits(g_model->ws.logits[j])) { if (fj < 0) fj = j; diff++; }
+        if (diff && !lbad++) {
+            first_bad = (uint64_t)i;
+            bad_n = (uint64_t)diff;
+            bad_j = (uint64_t)fj;
+            bad_c = bits(cpu.ws.logits[fj]);
+            bad_d = bits(g_model->ws.logits[fj]);
+        }
         if (i + 1 >= n && i + 1 < total) {   /* the next token: greedy on each side */
             int c = argmax(cpu.ws.logits, vocab), d = argmax(g_model->ws.logits, vocab);
             if (c != d) same_tok = 0;
@@ -260,6 +271,7 @@ static void check(int die, uint64_t T) {
     say("  gpu qwen check: die %llu, %llu prompt tokens + %llu greedy tokens, %llu steps\r\n", (uint64_t)die, (uint64_t)n, gen, steps);
     if (!lbad) say("    logits: bit-exact at all %llu steps\r\n", steps, 0, 0, 0);
     else say("    logits: differ at %llu of %llu steps (first at step %llu)\r\n", lbad, steps, first_bad, 0);
+    if (lbad) say("      there: %llu of the logits differ, the first [%llu] cpu %08llx die %08llx\r\n", bad_n, bad_j, bad_c, bad_d);
     efi_print_ascii(same_tok ? "    tokens: identical (greedy, CPU and die)\r\n" : "    tokens: DIFFER\r\n");
     say("    prefill: cpu %llu ms, die %llu ms; decode: cpu %llu ms, die %llu ms\r\n", pre_cpu / 1000u, pre_die / 1000u,
         dec_cpu / 1000u, dec_die / 1000u);
@@ -357,12 +369,14 @@ void ba_gpu_qwen(const char *args) {
         math(d, k);
     } else if (word(&p, "load")) {
         if (!g_model) { efi_print_ascii("  gpu qwen: no model loaded (netload NAME)\r\n"); return; }
+        gq_no_bf16 = word(&p, "f32");
         uint64_t t0 = tsc();
         if (gq_load(d, g_model) != 0) { efi_print_ascii("  gpu qwen load: "); efi_print_ascii(g_gq_why); efi_print_ascii("\r\n"); return; }
         uint64_t ms = us_since(t0) / 1000u;
         say("  gpu qwen load: %llu layers, %llu MB of weights on die %llu in %llu ms", (uint64_t)g_gq.n_layers,
             g_gq.weight_bytes >> 20, die, ms);
-        say(" (%llu MB of the heap); %llu launches a token\r\n", nvk80_heap_used(d) >> 20, gq_nodes(), 0, 0);
+        say(" (%llu MB of the heap); %llu launches a token; %llu matrices bf16, %llu f32\r\n", nvk80_heap_used(d) >> 20,
+            gq_nodes(), g_gq.bf16_mats, g_gq.f32_mats);
     } else if (word(&p, "layer")) {
         if (num(&p, &k) != 0) k = 8;
         layer(d, k);
@@ -378,6 +392,13 @@ void ba_gpu_qwen(const char *args) {
         ba_model_forward_hook = 0;
         if (g_model) ba_model_reset(g_model);
         efi_print_ascii("  gpu qwen: back on the CPU\r\n");
+    } else if (word(&p, "verify")) {
+        if (ready_model(d)) return;
+        uint32_t t = 0, a = 0, b = 0;
+        uint64_t off = 0, bad = gq_verify(&t, &off, &a, &b);
+        say("  gpu qwen verify: %llu uploads read back, %llu words differ", gq_uploads(), bad, 0, 0);
+        if (bad) say("; the first: upload %llu at +0x%llx, want %08llx got %08llx", t, off, a, b);
+        efi_print_ascii("\r\n");
     } else if (word(&p, "prof")) {
         prof(d);
     } else if (!*p || word(&p, "status")) {

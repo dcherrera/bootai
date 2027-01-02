@@ -61,6 +61,10 @@ typedef struct {
     int      bad_index;         /* >= 0: that global store (in run order, per launch) writes a wrong word */
     int      no_writes;         /* the grid runs and releases but writes nothing */
     int      hang;              /* LAUNCH never finishes (as a trapped grid): no release */
+    /* SKED: the QMDs it launched lately (their VA and PA); each LAUNCH writes their words 48..51 again, as the
+     * die wrote them into the last graph's QMDs when the next graph first ran, over whatever was there then */
+    uint64_t sked_va[64], sked_pa[64];
+    int      nsked;
 } fake_pgraph_t;
 
 extern fake_pgraph_t fake_pgraph;
