@@ -44,23 +44,104 @@ const char *gq_node_name(uint32_t node, uint32_t *layer) {
     return name[g_kind[node]];
 }
 
+static uint8_t g_stage[2u << 20];
+
+/* what went up as is, for gq_verify */
+#define GQ_UPS 1024
+static struct { nvk80_ptr p; const void *host; uint64_t bytes; } g_up[GQ_UPS];
+static uint32_t g_nup;
+
 /* device memory for bytes from host (0 = none to copy); 0 = failed */
 static nvk80_ptr put(const void *host, uint64_t bytes) {
     nvk80_ptr p = nvk80_alloc(g_gq.die, bytes);
     if (!p) { why("the die's heap is full"); return 0; }
     if (host && nvk80_upload(g_gq.die, p, host, bytes) != 0) { why("upload failed"); return 0; }
+    if (host && g_nup < GQ_UPS) {
+        g_up[g_nup].p = p;
+        g_up[g_nup].host = host;
+        g_up[g_nup++].bytes = bytes;
+    }
     g_gq.weight_bytes += host ? bytes : 0;
     return p;
 }
 
+/* ---- bf16 on the die (K80 Phase 7.3) ----
+ * A quant-4 model's f32 weights are bf16 values (their low 16 bits 0): each goes up as its top half, in
+ * matvec_bf16's lane-major layout, and the kernel widens it back exactly. A tensor with any other bits
+ * stays f32. */
+int gq_no_bf16;
+
+static int is_bf16(const float *f, uint64_t n) {
+    const uint32_t *u = (const uint32_t *)(const void *)f;
+    for (uint64_t i = 0; i < n; i++)
+        if (u[i] & 0xffffu) return 0;
+    return 1;
+}
+
+/* bytes a lane-major row: T = ceil(cols / 8 / 8) trips of 128, then 16 for a cols % 8 tail; 0 = the
+ * kernel can't take it (odd cols, or x too big for its shared memory) */
+static uint32_t bf16_stride(int cols) {
+    uint32_t g = (uint32_t)cols / 8u, t = (g + 7u) / 8u;
+    if (cols < 8 || (cols & 1) || t * 256u + 32u > 0x8000u) return 0;
+    return t * 128u + (cols % 8 ? 16u : 0u);
+}
+
+typedef struct { nvk80_ptr p; uint64_t at; uint32_t fill; int bad; } stream;
+static void emit(stream *s, uint16_t v) {
+    g_stage[s->fill++] = (uint8_t)v;
+    g_stage[s->fill++] = (uint8_t)(v >> 8);
+    if (s->fill == sizeof g_stage) {
+        if (nvk80_upload(g_gq.die, (nvk80_ptr)(s->p + s->at), g_stage, s->fill) != 0) s->bad = 1;
+        s->at += s->fill;
+        s->fill = 0;
+    }
+}
+static uint16_t top(const float *f, uint64_t i) {
+    uint32_t u;
+    __builtin_memcpy(&u, f + i, 4);
+    return (uint16_t)(u >> 16);
+}
+
+/* rows x cols f32 (bf16 values) up in the lane-major layout: trip k, lane m, group 8k + g; 0 = failed */
+static nvk80_ptr put_bf16(const float *f, int rows, int cols, uint32_t stride) {
+    uint32_t G = (uint32_t)cols / 8u, T = (G + 7u) / 8u, tail = (uint32_t)cols % 8u;
+    stream s = { 0, 0, 0, 0 };
+    if (!(s.p = put(0, (uint64_t)rows * stride))) return 0;
+    for (int r = 0; r < rows; r++) {
+        const float *row = f + (uint64_t)r * (uint32_t)cols;
+        for (uint32_t k = 0; k < T; k++)
+            for (uint32_t m = 0; m < 8; m++)
+                for (uint32_t g = 0; g < 8; g++) {
+                    uint32_t grp = k * 8u + g;
+                    emit(&s, grp < G ? top(row, grp * 8u + m) : 0);
+                }
+        if (tail)
+            for (uint32_t i = 0; i < 8; i++) emit(&s, i < tail ? top(row, G * 8u + i) : 0);
+    }
+    if (s.fill && nvk80_upload(g_gq.die, (nvk80_ptr)(s.p + s.at), g_stage, s.fill) != 0) s.bad = 1;
+    if (s.bad) { why("upload failed"); return 0; }
+    g_gq.weight_bytes += (uint64_t)rows * stride;
+    return s.p;
+}
+
 static int put_mat(gq_mat *d, const float *f32, const ba_q8_weight *q8, int rows, int cols) {
     uint64_t n = (uint64_t)rows * (uint64_t)cols;
+    d->bf16_stride = 0;
     if (g_gq.q8) {
         if (!q8->data || !(d->data = put(q8->data, n)) || !(d->scales = put(q8->scales, (uint64_t)rows * 4u))) return -1;
         return 0;
     }
-    if (!f32 || !(d->data = put(f32, n * 4u))) return -1;
+    if (!f32) return -1;
     d->scales = 0;
+    uint32_t st = gq_no_bf16 ? 0 : bf16_stride(cols);
+    if (st && is_bf16(f32, n)) {
+        if (!(d->data = put_bf16(f32, rows, cols, st))) return -1;
+        d->bf16_stride = st;
+        g_gq.bf16_mats++;
+        return 0;
+    }
+    if (!(d->data = put(f32, n * 4u))) return -1;
+    g_gq.f32_mats++;
     return 0;
 }
 
@@ -85,6 +166,7 @@ int gq_load(int die, ba_model *m) {
     gq_unload();
     g_gq_why = "";
     for (uint32_t i = 0; i < sizeof g_gq; i++) ((uint8_t *)&g_gq)[i] = 0;
+    g_nup = 0;
     g_gq.graph = -1;
     g_gq.die = die;
     g_gq.c = cfg->n_embd;
@@ -117,15 +199,32 @@ int gq_load(int die, ba_model *m) {
     if ((g_gq.k_embed = nvk80_kernel(die, "embed")) < 0 || (g_gq.k_rms = nvk80_kernel(die, "rmsnorm")) < 0 ||
         (g_gq.k_qkn = nvk80_kernel(die, "qknorm")) < 0 || (g_gq.k_mvf = nvk80_kernel(die, "matvec_f32")) < 0 ||
         (g_gq.k_mvq = nvk80_kernel(die, "matvec_q8")) < 0 || (g_gq.k_rope = nvk80_kernel(die, "rope")) < 0 ||
-        (g_gq.k_attn = nvk80_kernel(die, "attn")) < 0 || (g_gq.k_silu = nvk80_kernel(die, "silu_mul")) < 0)
+        (g_gq.k_attn = nvk80_kernel(die, "attn")) < 0 || (g_gq.k_silu = nvk80_kernel(die, "silu_mul")) < 0 ||
+        (g_gq.k_mvb = nvk80_kernel(die, "matvec_bf16")) < 0 || (g_gq.k_embb = nvk80_kernel(die, "embed_bf16")) < 0)
         return why("a kernel did not load");
 
     uint64_t c4 = (uint64_t)g_gq.c * 4u, cache = (uint64_t)g_gq.maxlen * (uint64_t)g_gq.kv_dim * 4u;
-    if (!(g_gq.embed = put(m->embed, (uint64_t)g_gq.vocab * c4)) || !(g_gq.ln_out = put(m->ln_out_w, c4))) return -1;
+    uint32_t est = gq_no_bf16 || m->lm_head != m->embed ? 0 : bf16_stride(g_gq.c);
+    if (est && is_bf16(m->embed, (uint64_t)g_gq.vocab * (uint64_t)g_gq.c)) {   /* the tied head in bf16, read by both */
+        if (!(g_gq.embed = put_bf16(m->embed, g_gq.vocab, g_gq.c, est))) return -1;
+        g_gq.embed_stride = est;
+        g_gq.bf16_mats++;
+    } else if (!(g_gq.embed = put(m->embed, (uint64_t)g_gq.vocab * c4))) {
+        return -1;
+    }
+    if (!(g_gq.ln_out = put(m->ln_out_w, c4))) return -1;
     if (m->lm_head == m->embed) {
         g_gq.head.data = g_gq.embed;
+        g_gq.head.bf16_stride = g_gq.embed_stride;
     } else if (m->lm_head) {
-        if (!(g_gq.head.data = put(m->lm_head, (uint64_t)g_gq.vocab * c4))) return -1;
+        uint32_t hst = gq_no_bf16 ? 0 : bf16_stride(g_gq.c);
+        if (hst && is_bf16(m->lm_head, (uint64_t)g_gq.vocab * (uint64_t)g_gq.c)) {
+            if (!(g_gq.head.data = put_bf16(m->lm_head, g_gq.vocab, g_gq.c, hst))) return -1;
+            g_gq.head.bf16_stride = hst;
+            g_gq.bf16_mats++;
+        } else if (!(g_gq.head.data = put(m->lm_head, (uint64_t)g_gq.vocab * c4))) {
+            return -1;
+        }
     } else {
         if (!(g_gq.head.data = put(m->lm_head_q8.data, (uint64_t)g_gq.vocab * (uint64_t)g_gq.c)) ||
             !(g_gq.head.scales = put(m->lm_head_q8.scales, (uint64_t)g_gq.vocab * 4u)))
@@ -191,6 +290,10 @@ static int matvec(int kind, int layer, const gq_mat *w, nvk80_ptr x, nvk80_ptr o
         uint64_t a[7] = { w->data, w->scales, x, out, add, (uint32_t)rows, (uint32_t)cols };
         return node(kind, layer, g_gq.k_mvq, up_div((uint32_t)rows, 64u), 1, a, 7, n + (uint64_t)rows * 4u + io);
     }
+    if (w->bf16_stride) {
+        uint64_t a[7] = { w->data, x, out, add, (uint32_t)rows, (uint32_t)cols, w->bf16_stride };
+        return node(kind, layer, g_gq.k_mvb, up_div((uint32_t)rows, 32u), 1, a, 7, (uint64_t)rows * w->bf16_stride + io);
+    }
     uint64_t a[6] = { w->data, x, out, add, (uint32_t)rows, (uint32_t)cols };
     return node(kind, layer, g_gq.k_mvf, up_div((uint32_t)rows, 32u), 1, a, 6, n * 4u + io);
 }
@@ -208,8 +311,10 @@ int gq_graph(int n_layers, int head) {
     if ((g_gq.graph = nvk80_graph_new(d, NVK80_GRAPH_NODES)) < 0) return why("no graph free");
     g_gq.graph_layers = n_layers;
     g_gq.graph_head = head;
-    uint64_t ae[4] = { g_gq.embed, g_gq.x, g_gq.state, (uint32_t)c };
-    if (node(N_EMBED, 0, g_gq.k_embed, up_div((uint32_t)c, 256u), 1, ae, 4, (uint64_t)c * 8u)) return -1;
+    uint64_t ae[5] = { g_gq.embed, g_gq.x, g_gq.state, (uint32_t)c, g_gq.embed_stride };
+    if (node(N_EMBED, 0, g_gq.embed_stride ? g_gq.k_embb : g_gq.k_embed, up_div((uint32_t)c, 256u), 1, ae,
+             g_gq.embed_stride ? 5u : 4u, (uint64_t)c * (g_gq.embed_stride ? 6u : 8u)))
+        return -1;
     float attn_scale = 1.0f / sqrtf((float)g_gq.hd);
     for (int l = 0; l < n_layers; l++) {
         const gq_layer *L = &g_gq.layer[l];
@@ -300,3 +405,26 @@ int gq_step(ba_model *m, int token) {
 float *gq_forward(ba_model *m, int token) {
     return gq_step(m, token) == 0 ? m->ws.logits : 0;
 }
+
+/* every tensor that went up as is (f32, Q8, norms, biases, tables), downloaded and compared with the host's
+ * bytes: the mismatched words, the first at *first_t (the upload's index) and *first_off; 0 = all equal */
+uint64_t gq_verify(uint32_t *first_t, uint64_t *first_off, uint32_t *want, uint32_t *got) {
+    uint64_t bad = 0;
+    for (uint32_t t = 0; t < g_nup; t++) {
+        const uint8_t *h = g_up[t].host;
+        for (uint64_t at = 0; at < g_up[t].bytes; at += sizeof g_stage) {
+            uint64_t n = g_up[t].bytes - at < sizeof g_stage ? g_up[t].bytes - at : sizeof g_stage;
+            if (nvk80_download(g_gq.die, g_stage, (nvk80_ptr)(g_up[t].p + at), n) != 0) return ~0ull;
+            for (uint64_t i = 0; i + 4 <= n; i += 4) {
+                uint32_t a, b;
+                __builtin_memcpy(&a, h + at + i, 4);
+                __builtin_memcpy(&b, g_stage + i, 4);
+                if (a == b) continue;
+                if (!bad++) { *first_t = t; *first_off = at + i; *want = a; *got = b; }
+            }
+        }
+    }
+    return bad;
+}
+
+uint32_t gq_uploads(void) { return g_nup; }

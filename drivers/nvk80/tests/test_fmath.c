@@ -133,7 +133,8 @@ static void test_shim(void) {
     uint32_t gen = nvk80_gen(0);
     CHECK(gen != 0, "a compute state");
     nvk80_ptr p1 = nvk80_alloc(0, 100), p2 = nvk80_alloc(0, 5000);
-    CHECK(p1 == 0x30000000u && p2 == p1 + 0x1000u && nvk80_heap_used(0) == 0x3000u, "4 KB-aligned, one after another");
+    /* the first after the QMD pool: 4 graphs x 512 QMDs x 256 bytes */
+    CHECK(p1 == 0x30080000u && p2 == p1 + 0x1000u && nvk80_heap_used(0) == 0x3000u, "4 KB-aligned, one after another");
     uint32_t w[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }, r[8] = { 0 };
     CHECK(nvk80_poke(0, p2 + 8u, w, 8) == 0 && nvk80_peek(0, p2 + 8u, r, 8) == 0 && !memcmp(w, r, sizeof w), "poke, peek");
     CHECK(nvk80_poke(0, p2 + 0x2000u - 4u, w, 2) == -1, "poke past the heap: refused");

@@ -412,6 +412,12 @@ static void test_cmd(void) {
           fake_out_has("VRAM kept: 256 of 256") && fake_out_has("4096 of 4096 words") && fake_out_has("a kernel ran") &&
           fake_out_has("ram: done"), "set: run, then the PLLs, VRAM kept and written, a kernel");
     CHECK(reg(0x10f468) == 0x000f8050, "prog_0: the 1300-3500 MHz entry's rammap fields that differ (0a_03fe, 09_01ff)");
+    nv_ram_forget(0);   /* a reload with the memory at 2505 */
+    fake_set_reg(0, 0x10f4f4, 0);
+    fake_out_clear();
+    nv_cmd("ram 0 init");
+    CHECK(fake_out_has("on the mempll already") && reg(0x10f4f4) == 0 && reg(0x10f4f0) == 0x5a5a0001,
+          "init after a reload at 2505 MHz: not again (no script runs under the switched memory)");
     fake_out_clear();
     fake_clk.train_stuck = 1;
     nv_cmd("ram 0 set 324000");

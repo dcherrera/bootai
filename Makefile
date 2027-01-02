@@ -363,7 +363,7 @@ build/nvk80/kern/%.h: drivers/nvk80/tests/kernels/%.kas $(KEPAS)
 	$(KEPAS) -o $@ $<
 nvk80-kepas: $(KEPAS)
 NVK80_KERN = $(addprefix build/nvk80/kern/, fixture.h matvec_q8.h fmath.h embed.h rmsnorm.h qknorm.h matvec_f32.h \
-             rope.h attn.h silu_mul.h clock.h)
+             rope.h attn.h silu_mul.h clock.h matvec_bf16.h embed_bf16.h)
 NVK80_TEST_KERN = build/nvk80/kern/kitchen.h
 # nv_kernel.c includes the kernels' NVKB images
 drivers/nvk80/nv_kernel.o drivers/nvk80/nv_compute.o drivers/nvk80/nv_shim.o: CFLAGS += -Ibuild/nvk80/kern

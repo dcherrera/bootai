@@ -74,7 +74,17 @@ static void q8(ba_q8_weight *w, int rows, int cols) {
     for (int i = 0; i < rows; i++) w->scales[i] = (float)(rnd() % 1000u + 1u) * 2e-5f;
 }
 
-typedef struct { int c, nq, nkv, hd, ffn, vocab, layers, maxlen, rope_rows, quant, qkn, bias; } shape;
+typedef struct { int c, nq, nkv, hd, ffn, vocab, layers, maxlen, rope_rows, quant, qkn, bias, bf; } shape;
+
+/* weights as bf16 values (a quant-4 .btw's): the low 16 bits cleared */
+static void to_bf16(float *v, int n) {
+    for (int i = 0; i < n; i++) {
+        uint32_t u;
+        memcpy(&u, v + i, 4);
+        u &= 0xffff0000u;
+        memcpy(v + i, &u, 4);
+    }
+}
 
 static ba_model *model(const shape *s) {
     ba_model *m = calloc(1, sizeof *m);
@@ -106,6 +116,16 @@ static ba_model *model(const shape *s) {
     }
     if (s->quant == 2) q8(&m->lm_head_q8, s->vocab, s->c);
     else m->lm_head = m->embed;
+    if (s->bf) {
+        to_bf16(m->embed, s->vocab * s->c);
+        for (int l = 0; l < s->layers; l++) {
+            ba_layer_weights *w = &m->layers[l];
+            to_bf16(w->q_proj, qd * s->c); to_bf16(w->k_proj, kv * s->c); to_bf16(w->v_proj, kv * s->c);
+            to_bf16(w->o_proj, s->c * qd); to_bf16(w->gate_proj, s->ffn * s->c); to_bf16(w->up_proj, s->ffn * s->c);
+            to_bf16(w->down_proj, s->c * s->ffn);
+        }
+        m->layers[s->layers - 1].down_proj[5] += 1e-3f;   /* one matrix not bf16: it stays f32 */
+    }
     m->kv.max_len = s->maxlen;
     int half = s->hd / 2;
     m->ws.rope_half_dim = half;
@@ -185,7 +205,7 @@ static void test_model(const char *name, const shape *s, int T) {
 }
 
 static void test_refusals(void) {
-    shape s = { 64, 4, 2, 48, 96, 40, 1, 4, 4, 0, 0, 0 };
+    shape s = { 64, 4, 2, 48, 96, 40, 1, 4, 4, 0, 0, 0, 0 };
     g_rng = 7;
     ba_model *m = model(&s);
     CHECK(gq_load(0, m) == -1 && strstr(g_gq_why, "head_dim"), "head_dim 48: refused");
@@ -202,12 +222,28 @@ static void test_refusals(void) {
 
 int main(void) {
     board();
-    shape a = { 72, 4, 2, 32, 100, 50, 2, 6, 5, 0, 0, 1 };
-    shape b = { 64, 4, 1, 32, 96, 40, 2, 8, 8, 2, 1, 0 };
+    shape a = { 72, 4, 2, 32, 100, 50, 2, 6, 5, 0, 0, 1, 0 };
+    shape b = { 64, 4, 1, 32, 96, 40, 2, 8, 8, 2, 1, 0, 0 };
     test_model("A (f32, bias, tied head)", &a, 9);
     test_model("B (Q8, QK-norm, Q8 head)", &b, 5);
-    shape c = { 68, 4, 2, 32, 64, 40, 1, 300, 300, 0, 0, 0 };   /* n_embd % 8 = 4: the norms' and matvecs' tails */
+    shape c = { 68, 4, 2, 32, 64, 40, 1, 300, 300, 0, 0, 0, 0 };   /* n_embd % 8 = 4: the norms' and matvecs' tails */
     test_model("C (a KV of 300, 270 tokens: attention's scores in two rounds of 256)", &c, 270);
+    shape d = { 68, 4, 2, 32, 100, 50, 2, 6, 5, 0, 0, 1, 1 };   /* bf16: ffn 100 = 12 groups + 4 (padded trips, a tail) */
+    test_model("D (bf16 values: lane-major matvecs, embedding and tied head; one matrix left f32)", &d, 9);
+    CHECK(g_gq.bf16_mats == 14 && g_gq.f32_mats == 1 && g_gq.embed_stride == 144 && g_gq.layer[0].down.bf16_stride == 272 &&
+          g_gq.layer[1].down.bf16_stride == 0 && g_gq.layer[0].gate.bf16_stride == 144, "D: which matrices went up as bf16");
+    shape e = { 70, 4, 2, 32, 98, 40, 1, 6, 5, 0, 0, 0, 1 };    /* tails of 6 and 2 */
+    test_model("E (bf16, cols % 8 = 6 and 2)", &e, 5);
+    gq_no_bf16 = 1;
+    test_model("D with load f32 (the A/B)", &d, 3);
+    CHECK(g_gq.bf16_mats == 0 && g_gq.embed_stride == 0, "load f32: nothing bf16");
+    uint32_t vt = 0, va = 0, vb = 0;
+    uint64_t voff = 0;
+    CHECK(gq_uploads() > 0 && gq_verify(&vt, &voff, &va, &vb) == 0, "verify: the die holds what went up");
+    uint32_t poke = 0x7fa00000u;
+    CHECK(nvk80_poke(0, g_gq.layer[0].q.data + 8u, &poke, 1) == 0 && gq_verify(&vt, &voff, &va, &vb) == 1 && vb == poke,
+          "verify: a changed word is found");
+    gq_no_bf16 = 0;
     test_refusals();
     printf("nv qwen tests: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

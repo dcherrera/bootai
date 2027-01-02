@@ -279,12 +279,40 @@ static int vread(uint64_t inst, uint64_t va, uint32_t *v) {
     return 0;
 }
 
+/* SKED's own words of a QMD: inner get and put, span list 0; next QMD = itself (as read back on the die) */
+static void sked_words(uint64_t va, uint64_t pa) {
+    for (uint32_t i = 0; i < 3; i++) fake_vram_wr(pa + (48u + i) * 4u, 0);
+    fake_vram_wr(pa + 51u * 4u, (uint32_t)(va >> 8));
+}
+
+static void sked(uint64_t inst, uint64_t va) {
+    uint64_t pa;
+    if (fake_translate(inst, va, &pa)) return;
+    int seen = 0;
+    for (int i = 0; i < fake_pgraph.nsked; i++) {
+        sked_words(fake_pgraph.sked_va[i], fake_pgraph.sked_pa[i]);
+        seen |= fake_pgraph.sked_pa[i] == pa;
+    }
+    sked_words(va, pa);
+    if (seen) return;
+    if (fake_pgraph.nsked == 64) {   /* the oldest goes */
+        for (int i = 1; i < 64; i++) {
+            fake_pgraph.sked_va[i - 1] = fake_pgraph.sked_va[i];
+            fake_pgraph.sked_pa[i - 1] = fake_pgraph.sked_pa[i];
+        }
+        fake_pgraph.nsked = 63;
+    }
+    fake_pgraph.sked_va[fake_pgraph.nsked] = va;
+    fake_pgraph.sked_pa[fake_pgraph.nsked++] = pa;
+}
+
 /* LAUNCH: the QMD, then the grid on the functional SM (fake_sm.c), then release 0 */
 static void launch(uint64_t inst) {
     uint32_t q[64], w;
     fake_pgraph.launch_err = 0;
     for (uint32_t i = 0; i < 64; i++)
         if (vread(inst, fake_pgraph.desc_va + i * 4u, &q[i])) { fake_pgraph.launch_err = FL_QMD; return; }
+    sked(inst, fake_pgraph.desc_va);
     if (!fake_pgraph.code_va || vread(inst, fake_pgraph.code_va + q[8], &w)) { fake_pgraph.launch_err = FL_NO_CODE; return; }
     if (!fake_pgraph.temp_va || !fake_pgraph.temp_size || vread(inst, fake_pgraph.temp_va, &w)) {
         fake_pgraph.launch_err = FL_NO_TEMP;
