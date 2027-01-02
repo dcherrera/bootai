@@ -97,7 +97,9 @@ else
     for c in "falcon 0 probe" "falcon 0 ctxctl" "ring 0 start" "gr 0 on" "wr 0 0x200 0" \
              "devinit 0" "devinit 0 parse" "devinit 0 run" "gr 0 pgob" "vram 0" "vram 0 test 1" \
              "mmu 0" "fifo 0" "fifo 0 init" "fifo 0 test" "ce 0 test" "ce 0 vram 8" "gr 0 ctx" "gr 0 compute" "gr 0 kernel" "gr 0 kernel 4" "matvec 0 64 64" "matvec 0 qwen" \
-             "qwen 0" "qwen 0 math 64" "qwen 0 load" "qwen 0 layer 2" "qwen 0 check 2" "qwen 0 on" "qwen 0 prof"; do
+             "qwen 0" "qwen 0 math 64" "qwen 0 load" "qwen 0 layer 2" "qwen 0 check 2" "qwen 0 on" "qwen 0 prof" \
+             "pstate 0" "clk 0 measure" "clk 0 boot" "clk 0 set 0x0f" "ram 0" "ram 0 init" "ram 0 plan 2505000" \
+             "ram 0 set 2505000" "reclock 0"; do
         S gpu $c
         out_has "no such die" && ok "$c: no such die" || fail "$c: $(cat "$K/out.txt")"
     done

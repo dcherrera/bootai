@@ -1,0 +1,26 @@
+// clock.kas: how fast the SM runs. One warp reads $clocklo (SM cycles) and $globaltimerlo (the die's
+// ns timer), spins n loop trips, reads both again; lane 0 writes out[0] = cycles, out[1] = ns.
+// cycles / ns is the SM clock in GHz: what `gpu clk N measure` reports after a reclock.
+.kernel clock
+.block 32
+.param u64 out        // u32 [2]
+.param u32 n          // loop trips (> 0)
+    mov b32 $r0 $tidx
+    mov b32 $r4 c0[n]
+    mov b32 $r1 $clocklo
+    mov b32 $r2 $globaltimerlo
+spin:
+    add b32 $r4 $r4 -0x1
+    set b32 $p0 0x1 ne u32 $r4 0x0
+    $p0 bra #spin
+    mov b32 $r5 $clocklo
+    mov b32 $r6 $globaltimerlo
+    set b32 $p0 0x1 ne u32 $r0 0x0
+    $p0 exit
+    sub b32 $r5 $r5 $r1                // cycles (mod 2^32)
+    sub b32 $r6 $r6 $r2                // ns
+    mov b32 $r7 c0[out]
+    st b32 wb g[$r7] $r5
+    add b32 $r7 $r7 0x4
+    st b32 wb g[$r7] $r6
+    exit

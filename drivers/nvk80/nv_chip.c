@@ -53,6 +53,8 @@ int nv_wr_allowed(uint32_t off) {
     if (nv_pgob_reg(off)) return 1;   /* the power-gate override (nv_pgob.c) */
     if (nv_pramin_reg(off)) return 1;  /* VRAM through PRAMIN (nv_vram.c) */
     if (nv_fifo_reg(off)) return 1;    /* MMU, PFIFO, channels (nv_mmu.c, nv_fifo.c) */
+    if (nv_reclock_reg(off)) return 1;  /* core clocks, VID lines, the fuse read (nv_reclock.c) */
+    if (nv_ram_reg(off)) return 1;      /* the memory reclock (nv_ram.c) */
     if (off == NV_RING_COMMAND_DATA || off == NV_RING_COMMAND || off == NV_RING_0x120060 ||
         off == NV_RING_SYS_DECODE) return 1;
     if (off >= NV_FECS && off < NV_FECS + 0x1000u) return 1;

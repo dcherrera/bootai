@@ -10,7 +10,7 @@
 #include "fake_fifo.h"
 
 #define FAKE_FNS  16
-#define FAKE_REGS 128
+#define FAKE_REGS 2048
 #define FAKE_VRAM_MB 64
 
 typedef struct {
@@ -58,6 +58,7 @@ typedef struct {
     uint64_t flip_addr;       /* a word that reads back with flip_mask flipped */
     uint32_t flip_mask;
     int      fifo;            /* die 0's MMU + PFIFO answer (fake_fifo.c) */
+    int      clk;             /* die 0's clock tree, VID lines, fuses answer (fake_clk.c) */
     int      dma_fail;        /* nv_dma_alloc returns nothing */
     int      dma_allocs;
     char     out[256 * 1024];

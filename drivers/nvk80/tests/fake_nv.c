@@ -3,6 +3,7 @@
  */
 
 #include "fake_nv.h"
+#include "fake_clk.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -240,6 +241,7 @@ uint32_t nv_phys_rd32(uint64_t addr) {
         uint32_t *w = vram_word(d, off, &va);
         if (w) return *w ^ (va == fake.flip_addr ? fake.flip_mask : 0);
         uint32_t gv;
+        if (d == 0 && fake.clk && fake_clk_rd(off, &gv)) return gv;
         if (d == 0 && fake.fifo && fake_fifo_rd(off, &gv)) return gv;
         if (d == 0 && fake_gr_rd(off, &gv)) return gv;
         for (int i = 0; i < x->nregs; i++)
@@ -269,6 +271,7 @@ void nv_phys_wr32(uint64_t addr, uint32_t v) {
         if (d == 0 && fake.fifo && fake_fifo_wr(off, v)) return;
         if (d == 0 && fake_gr_wr(off, v)) return;
         fake_set_reg(d, off, v);
+        if (d == 0 && fake.clk) fake_clk_wrote(off, v);
         return;
     }
     fake.stray_writes++;

@@ -57,23 +57,25 @@ static void dv_trace(void *c, const char *line) {
 
 static uint8_t *g_dv_buf;
 
-/* The die's own VBIOS from its PROM, split into images, as the scripts address it. */
-static int load_vbios(const nv_gpu *g, nv_rom *rom, nv_vbios *vb) {
-    if (!g_dv_buf) g_dv_buf = nv_alloc(NV_ROM_MAX);
-    if (!g_dv_buf) {
+/* The die's own VBIOS from its PROM, split into images, as the scripts address it, into *buf
+ * (NV_ROM_MAX bytes, allocated on the first call). Also the reclock's (nv_reclock.c). */
+int nv_vbios_load(const nv_gpu *g, uint8_t **buf, nv_rom *rom, nv_vbios *vb) {
+    if (!*buf) *buf = nv_alloc(NV_ROM_MAX);
+    uint8_t *b = *buf;
+    if (!b) {
         nv_puts("    out of memory\r\n");
         return -1;
     }
     uint32_t got = 0;
     rom->source = "PROM";
-    if (nv_rom_read_prom(g, g_dv_buf, NV_ROM_MAX, &got) != 0 || nv_rom_parse(g_dv_buf, got, rom) != 0) {
+    if (nv_rom_read_prom(g, b, NV_ROM_MAX, &got) != 0 || nv_rom_parse(b, got, rom) != 0) {
         nv_puts("    VBIOS: no image chain in the PROM\r\n");
         return -1;
     }
     uint32_t imaged = 0;
     for (int i = 1; i < rom->nimg; i++)
         if (rom->img[i].type == 0xe0) { imaged = rom->img[i].base; break; }
-    nv_vbios_set(vb, g_dv_buf, rom->used, rom->img[0].size, imaged, rom->bit_off);
+    nv_vbios_set(vb, b, rom->used, rom->img[0].size, imaged, rom->bit_off);
     nv_puts("    VBIOS ");
     for (int i = 0; i < 5; i++) {
         nv_put_hex(rom->version[i], 2);
@@ -179,7 +181,7 @@ void nv_cmd_devinit(int die, const char *op) {
     }
     nv_rom rom;
     nv_vbios vb;
-    if (load_vbios(g, &rom, &vb) != 0) return;
+    if (nv_vbios_load(g, &g_dv_buf, &rom, &vb) != 0) return;
 
     dv_ctx x = { .g = g };
     /* One store per pointer: gcc -O3 would pair adjacent pointer stores into a load from a

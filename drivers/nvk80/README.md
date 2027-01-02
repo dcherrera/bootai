@@ -95,6 +95,17 @@ Bring-up on a die (in this order; each prints what it read back):
     gpu qwen N on | off    chat, /v1 and the REPL run on the die (ba_model_forward's hook), or the CPU
     gpu qwen N prof        the last token's GPU time and GB/s per kernel
 
+Reclock (K80 Phase 7; the VBIOS's own P-states, everything read back, boot clocks on any miss):
+
+    gpu pstate N           the P-states and clock steps with their voltages (speedo fuse, temperature),
+                           the VID now, the cap; `make nvk80-nvperf` prints the same from a ROM file
+    gpu clk N measure      the SM clock, timed by kernels/clock.kas (cycles against the ns timer)
+    gpu clk N set P [STEP] | boot   a P-state's clock step (voltage first if it needs more), or back
+    gpu ram N [init|pause] the memory configs; once a boot the rammap scripts and training patterns
+    gpu ram N plan|set KHZ the GDDR5 switch as a script (printed, or run: FB paused, PLLs, training),
+                           then the clock, VRAM kept and written, a kernel; a miss goes back
+    gpu reclock N [boot]   the fastest P-state (memory, then core) or back to boot, in one
+
     gpu devinit N parse    walk the scripts without running them; `make nvk80-nvinit` builds
                            build/nvk80/nvinit, which runs them over a VBIOS file against a register file
     gpu ring N start       the PRI ring start alone (devinit does it too)

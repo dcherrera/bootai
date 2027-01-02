@@ -39,6 +39,11 @@ typedef struct {
     int      bad_store;         /* >= 0: the global store with this index (in run order) gets bit 8 flipped */
     int      no_writes;         /* global stores dropped */
     uint64_t stores;            /* global store words so far */
+    /* the clock registers: 0 = unmodeled (s2r of them stops the launch); else $clocklo counts one
+     * cycle per warp instruction (across launches) and $globaltimerlo the ns those cycles take at
+     * sm_khz, so a kernel timing itself reads sm_khz back */
+    uint32_t sm_khz;
+    uint64_t cycles;
 } fake_sm_hooks;
 
 extern fake_sm_hooks fake_sm_hook;
