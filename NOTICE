@@ -55,4 +55,5 @@ Copyright (C) 2012 Christoph Bumiller
 drivers/nvk80/tools/kepas_isa.c transcribes GK110 instruction forms and operand fields of envydis/gk110.c
 (tabc, tabi, tabm and their operand tables), and kepas takes envyas's GK110 syntax and first-match rule;
 the MIT notice is in the file. drivers/nvk80/tests/ref/kepas_corpus.envyas is envyas's output
-(envytools f102b823) for the corpus, the reference the host test compares with.
+(envytools f102b823) for the corpus, the reference the host test compares with. drivers/nvk80/tests/fake_sm.c
+decodes those forms with values, masks and fields read from envydis/gk110.c.

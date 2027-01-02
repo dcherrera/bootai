@@ -26,6 +26,12 @@ and local memory, CTA shape, parameters into cb0, constants).
 
     make nvk80-kepas       build/nvk80/kepas; kernels/X.kas -> build/nvk80/kern/X.h (the NVKB image)
     make test-nvk80-kepas  the corpus word-for-word against envyas's, each form red-proven, the fixture
+
+The loader (`nv_kbin.c`) checks an image against the blob and the GK110 limits, puts its code in the
+code segment (each kernel at its own PROGRAM_OFFSET), gives it a cb0 with its constants, and
+launches it: parameters into cb0, one QMD per launch from the header, up to 16 launches in one kick,
+each released with a timestamp. The host tests run launched kernels on `tests/fake_sm.c`, a
+functional GK110 SM for the forms kepas emits.
     tools/nvk80/kepas_check.sh ENVYAS   re-run the envyas comparison (an envytools build, not in the repo)
 
 Bring-up on a die (in this order; each prints what it read back):
@@ -47,8 +53,10 @@ Bring-up on a die (in this order; each prints what it read back):
                            FECS's save into our buffer; then a compute channel with a copy of it
     gpu gr N compute       that channel on GR's runlist, KEPLER_COMPUTE_B bound: inline-to-memory and two
                            report semaphores land in VRAM, read back
-    gpu gr N kernel        (after gr N ctx) our first kernel: a QMD launch of a tiny test kernel (16 CTAs
-                           x 128 threads, each writes pattern ^ its index), every word read back
+    gpu gr N kernel [L]    (after gr N ctx) the fixture kernel (kernels/fixture.kas: 16 CTAs x 128 threads,
+                           each writes pattern ^ its index) through the NVKB loader (nv_kbin.c), L launches
+                           in one kick (1..16), every word read back; with L > 1 the launches' release
+                           timestamps and the time from one launch to the next
 
     gpu devinit N parse    walk the scripts without running them; `make nvk80-nvinit` builds
                            build/nvk80/nvinit, which runs them over a VBIOS file against a register file

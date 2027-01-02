@@ -19,6 +19,7 @@
 
 #include "nvk80.h"
 #include "nvk80_platform.h"
+#include "nvkb.h"
 
 /* Everything below is internal: hidden visibility makes a position-independent
  * build reach g_nv RIP-relative, not through a GOT slot. A host that loads the
@@ -327,6 +328,7 @@ void     nv_vram_fill(const nv_gpu *g, uint64_t pa, uint32_t bytes, uint32_t v);
 void     nv_pramin_forget(const nv_gpu *g);   /* someone else moved 0x1700 */
 int      nv_bar_flush(const nv_gpu *g);       /* 0 ok, -1 refused, else the wait timed out */
 void     nv_arena_reset(const nv_gpu *g);
+uint32_t nv_arena_gen(const nv_gpu *g);       /* bumped by every reset */
 uint64_t nv_arena_used(const nv_gpu *g);
 uint64_t nv_vram_alloc(const nv_gpu *g, uint32_t bytes, uint32_t align);   /* zeroed; 0 = full */
 int      nv_vram_wait(const nv_gpu *g, uint64_t pa, uint32_t want, uint32_t us, uint32_t *last);
@@ -480,22 +482,69 @@ int       nv_gr_compute_i2m(const nv_gpu *g, nv_grctx *r, uint64_t dst, uint32_t
 int       nv_gr_compute_sem(const nv_gpu *g, nv_grctx *r, uint64_t sem, uint32_t value);
 void      nv_cmd_grctx(int die, int compute);
 
-/* ---- the first kernel (nv_kernel.c) ---- */
+/* ---- kernels: NVKB images (nvkb.h) checked, loaded, launched (nv_kbin.c); the fixture (nv_kernel.c) ---- */
 
-#define NV_QMD_WORDS 64   /* a KEPLER_COMPUTE_B launch descriptor, version 00_06: 256 bytes */
+#define NV_QMD_WORDS     64          /* a KEPLER_COMPUTE_B launch descriptor, version 00_06: 256 bytes */
+#define NV_CODE_BYTES    0x10000u    /* the code segment (CODE_ADDRESS): every loaded kernel, 256-aligned */
+#define NV_KLAUNCH_MAX   16          /* launches in one kick */
+#define NV_FIXTURE_WORDS 2048        /* 16 CTAs x 128 threads */
+#define NV_TLS_PER_MP    0x20000u    /* 64 warps x a 0x800 call/return stack, Mesa's CRS size, no local memory */
+#define NV_TLS_MPS       16          /* room for every MP id of a GK110-class die (15 SMX) */
+enum { NV_KBIN_OK, NV_KBIN_SHORT, NV_KBIN_MAGIC, NV_KBIN_VERSION, NV_KBIN_SIZE, NV_KBIN_SUM, NV_KBIN_CODE,
+       NV_KBIN_SCHED, NV_KBIN_REGS, NV_KBIN_BLOCK, NV_KBIN_SHARED, NV_KBIN_LOCAL, NV_KBIN_CB0, NV_KBIN_PARAMS,
+       NV_KBIN_CONST, NV_KBIN_NAME, NV_KBIN_NOMEM };
+typedef struct {
+    const uint8_t *blob;
+    uint32_t bytes, code_off, code_bytes, regs, shared, local, block[3], nparams, param_off,
+             const_off, const_bytes, const_cb0, cb0_bytes;
+    const char *name;
+} nv_kbin;
+typedef struct {
+    nv_kbin  kb;
+    uint32_t code_at;             /* PROGRAM_OFFSET in the code segment */
+    uint32_t gen;                 /* the kernel state it was loaded into (nv_kernel.gen); 0 = not loaded */
+    uint64_t cb0;                 /* VRAM */
+} nv_kmod;
 enum { NV_KERNEL_ALLOC, NV_KERNEL_UPLOAD, NV_KERNEL_LAUNCH, NV_KERNEL_WAIT, NV_KERNEL_CHECK, NV_KERNEL_OK };
 typedef struct {
+    uint32_t grid[3];
+    uint64_t arg[NVKB_MAX_PARAMS];        /* one per parameter, in the image's order (u64: a GPU VA) */
+    uint32_t nargs, launches;             /* launches: 1..NV_KLAUNCH_MAX in one kick, one after another */
+    uint32_t timeout_us;                  /* 0 = 2 s */
+    int      one_word;                    /* releases of one word (payload only): no timestamps */
+    int      stage;
+    uint32_t sem_seen;
+    uint64_t ns;                          /* host PTIMER: the kick to the last launch's release */
+    uint64_t ts[NV_KLAUNCH_MAX];          /* each launch's release timestamp, GPU ns (0 = none written) */
+} nv_klaunch;
+typedef struct {
     int      stage, setup_done;
-    uint64_t code, cb0, qmd, sem, out, tls;   /* VRAM */
-    uint32_t seq, sem_seen, words, good, first_bad, bad_val;
-    uint64_t ns;                             /* kick to the grid's release semaphore */
+    uint32_t arena, gen;                  /* nv_arena_gen when made; bumped on every remake */
+    uint64_t code, qmd, sem, out, tls;    /* VRAM: code segment, QMDs and releases (16 B each), fixture out */
+    uint32_t code_used, seq, sem_seen, words, good, first_bad, bad_val;
+    uint64_t ns;                          /* the fixture's last run: kick to release */
+    nv_kmod  fixture;
 } nv_kernel;
-nv_kernel *nv_kernel_of(const nv_gpu *g);
-void      nv_kernel_fixture(const uint32_t **words, uint32_t *n);
-void      nv_qmd_build(uint32_t q[NV_QMD_WORDS], uint64_t cb0, uint32_t cb0_size, uint64_t sem, uint32_t payload,
-                       uint32_t ctas, uint32_t threads, uint32_t regs);
-int       nv_gr_kernel(const nv_gpu *g, nv_grctx *r, nv_kernel *k);
-void      nv_cmd_kernel(int die);
+typedef struct {
+    uint64_t cb0, sem;
+    uint32_t cb0_size, payload, grid[3], block[3], regs, shared, program, four_words;
+} nv_qmd_args;
+uint64_t    nv_ptimer_ns(const nv_gpu *g);
+int         nv_kbin_parse(const uint8_t *b, uint32_t n, nv_kbin *k);   /* NV_KBIN_* */
+const char *nv_kbin_why(int rc);
+int         nv_kernel_ready(const nv_gpu *g, nv_kernel *k);             /* its VRAM; 0 ok */
+int         nv_kmod_load(const nv_gpu *g, nv_kernel *k, nv_kmod *m, const uint8_t *b, uint32_t n);   /* NV_KBIN_* */
+int         nv_kmod_launch(const nv_gpu *g, nv_grctx *r, nv_kernel *k, const nv_kmod *m, nv_klaunch *l);
+uint32_t    nv_cp_prologue(nv_grctx *r, nv_kernel *k, uint32_t *w);   /* class + compute setup, once */
+nv_kernel  *nv_kernel_of(const nv_gpu *g);
+void        nv_kernel_fixture(const uint32_t **words, uint32_t *n);
+void        nv_qmd_fill(uint32_t q[NV_QMD_WORDS], const nv_qmd_args *a);
+void        nv_qmd_build(uint32_t q[NV_QMD_WORDS], uint64_t cb0, uint32_t cb0_size, uint64_t sem, uint32_t payload,
+                         uint32_t ctas, uint32_t threads, uint32_t regs);
+int         nv_gr_kernel(const nv_gpu *g, nv_grctx *r, nv_kernel *k);
+int         nv_gr_kernel_n(const nv_gpu *g, nv_grctx *r, nv_kernel *k, uint32_t launches, int one_word, nv_klaunch *l);
+void        nv_put_launch_times(const nv_klaunch *l);
+void        nv_cmd_kernel(int die, uint32_t launches, int one_word);
 void     nv_cmd_fifo(int die, const char *op);
 
 /* ---- printing helpers (nv_cmd.c) ---- */

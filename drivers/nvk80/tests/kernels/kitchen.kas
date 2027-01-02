@@ -1,0 +1,54 @@
+// kitchen.kas: a test kernel for the loader and the fake SM. It needs every duty the loader has:
+// parameters of each kind at their cb0 offsets, a constant after them, shared memory past 16 KB (the
+// L1 split), a barrier, a 2D grid, a loop, predicates, shfl, i2f and f32 math. 64 threads per CTA;
+// thread i of the grid (i = (ctaid.y * nctaid.x + ctaid.x) * 64 + tid) writes four words:
+//   out[4i]   = in[i ^ 63 within its CTA] + add + 7   (through shared memory and a barrier)
+//   out[4i+1] = the sum of that word's four bytes     (a loop)
+//   out[4i+2] = (float)out[4i+1] * scale              (f32 bits)
+//   out[4i+3] = i of the lane next door (lane ^ 1)    (shfl)
+.kernel kitchen
+.block 64
+.shared 0x6000
+.param u64 in
+.param u64 out
+.param u32 add
+.param f32 scale
+.const u32 seven 7
+    mov b32 $r0 $tidx
+    mov b32 $r1 $ctaidx
+    mov b32 $r2 $ctaidy
+    mov b32 $r3 $nctaidx
+    mul $r3 u32 $r3 u32 $r2            // ctaid.y * nctaid.x
+    add b32 $r3 $r3 $r1                // + ctaid.x: the CTA's index
+    add b32 $r4 (shl $r3 0x6) $r0      // i
+    mov b32 $r5 c0[in]
+    add b32 $r6 (shl $r4 0x2) $r5      // &in[i]
+    ld b32 $r7 ca g[$r6]
+    shl b32 $r8 $r0 clamp 0x2
+    st b32 s[$r8+0x5f00] $r7           // shared[tid], at the top of 24 KB
+    bar sync 0x0 0x0 0x1
+    subr b32 $r9 $r0 0x3f              // 63 - tid
+    shl b32 $r9 $r9 clamp 0x2
+    ld b32 $r10 s[$r9+0x5f00]
+    add b32 $r16 $r10 c0[add]
+    add b32 $r16 $r16 c0[seven]
+    mov b32 $r11 0x0                   // byte index j
+    mov b32 $r12 0x0                   // the byte sum
+loop:
+    shl b32 $r13 $r11 clamp 0x3        // 8j
+    shr u32 $r14 $r10 clamp $r13
+    and b32 $r14 $r14 0xff
+    add b32 $r12 $r12 $r14
+    add b32 $r11 $r11 0x1
+    set b32 $p0 0x1 lt u32 $r11 0x4
+    $p0 bra #loop
+    cvt rn f32 $r15 u32 $r12
+    mul rn f32 $r15 $r15 c0[scale]
+    shfl bfly b32 0x1 $r17 $r4 0x1 0x1f
+    mov b32 $r5 c0[out]
+    add b32 $r6 (shl $r4 0x4) $r5      // &out[4i]
+    st b32 wb g[$r6] $r16
+    st b32 wb g[$r6+0x4] $r12
+    st b32 wb g[$r6+0x8] $r15
+    st b32 wb g[$r6+0xc] $r17
+    exit
