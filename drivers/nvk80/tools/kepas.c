@@ -199,7 +199,7 @@ int kep_assemble(const char *src, int raw, kep_out *o, char *err, int errlen) {
     static kinsn ins[MAXLINES];
     kctx *c = calloc(1, sizeof *c);
     char *buf = strdup(src), *next, e2[160];
-    int n = 0, lineno = 0, defsched = 0x3f, rc = -1;
+    int n = 0, lineno = 0, defsched = 0x3f, autos = 0, rc = -1;
     size_t lcap = 0, llen = 0;
     memset(o, 0, sizeof *o);
     o->block[0] = o->block[1] = o->block[2] = 1;
@@ -239,6 +239,7 @@ int kep_assemble(const char *src, int raw, kep_out *o, char *err, int errlen) {
             } else if (!strcmp(d, ".regs")) o->regs = atoi(a);
             else if (!strcmp(d, ".shared")) o->shared = (uint32_t)strtoul(a, 0, 0);
             else if (!strcmp(d, ".local")) o->local = (uint32_t)strtoul(a, 0, 0);
+            else if (!strcmp(d, ".sched") && !strcmp(a, "auto")) autos = 1;
             else if (!strcmp(d, ".sched")) defsched = (int)strtol(a, 0, 0);
             else if (!strcmp(d, ".param") || !strcmp(d, ".const")) {
                 if (param(c, a, d[1] == 'c', e2, sizeof e2)) {
@@ -278,6 +279,19 @@ int kep_assemble(const char *src, int raw, kep_out *o, char *err, int errlen) {
             if (id > o->barriers) o->barriers = id;
         }
         o->words[raw ? i : (int)(pc / 8u)] = w;
+    }
+    if (!raw && autos) {   /* kepas_sched.c: stalls from the registers; labels are branch targets */
+        static char *tx[MAXLINES];
+        static int tg[MAXLINES], sc[MAXLINES];
+        for (int i = 0; i < n; i++) {
+            u64 pc = 64u * (u64)(i / 7) + 8u + 8u * (u64)(i % 7);
+            tx[i] = ins[i].text;
+            sc[i] = ins[i].sched;
+            tg[i] = 0;
+            for (int k = 0; k < c->nlab; k++) tg[i] |= c->lab[k].addr == pc;
+        }
+        if (kep_autosched(tx, tg, n, sc, e2, sizeof e2)) { snprintf(err, (size_t)errlen, "%s", e2); goto out; }
+        for (int i = 0; i < n; i++) ins[i].sched = sc[i];
     }
     if (!raw) {
         for (int g = 0; g < ngroups; g++) {

@@ -13,6 +13,7 @@
 // 256 threads = 32 rows per CTA. The caller keeps to: cols even, T * 256 + 32 <= 32 KB (cols <= 8128),
 // stride = T * 128 (+ 16 with a tail), grid = ceil(rows / 32), addresses below 4 GB.
 .kernel matvec_bf16
+.sched auto           // stalls from the registers used (kepas_sched.c), not 0x3f everywhere
 .block 256
 .shared 0x8000
 .param u64 w          // bf16, lane-major [rows * stride]

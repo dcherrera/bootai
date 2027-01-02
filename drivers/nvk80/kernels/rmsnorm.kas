@@ -5,6 +5,7 @@
 //   fdiv.kasi and fsqrt.kasi); out[i] = (x[i] * scale) * w[i].
 // One CTA: warp 0 does the sum (lanes 0..7 own a lane each) and the scale, then all threads the rest.
 .kernel rmsnorm
+.sched auto           // stalls from the registers used (kepas_sched.c), not 0x3f everywhere
 .block 256
 .shared 0x10
 .param u64 x          // f32 [n]

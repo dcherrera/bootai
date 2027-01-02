@@ -24,6 +24,7 @@ int kep_encode(const char *line, u64 pc, kep_lookup_fn look, void *cx, u64 *out,
  * it; else kepas inserts a sched word before every 7 instructions and the directives below apply.
  *   .kernel NAME | .block X [Y [Z]] | .regs N | .shared BYTES | .local BYTES
  *   .param u32|f32|u64 NAME | .const u32|f32 NAME VALUE | .sched BYTE (default stall byte)
+ *   .sched auto (each stall from the registers used: kepas_sched.c)
  *   instruction [{BYTE}]   (this instruction's own sched byte)
  * Comments: // to the end of the line. */
 typedef struct {
@@ -44,6 +45,10 @@ int  kep_assemble(const char *src, int raw, kep_out *o, char *err, int errlen);
  * includes, so a block included twice has its own labels (loop%: ... bra #loop%). malloc'd; 0 = error. */
 char *kep_expand(const char *path, char *err, int errlen);
 void kep_free(kep_out *o);
+
+/* .sched auto: sched[i] < 0 gets 0x20 | the stall instruction i needs before i + 1 (target[i]: a label is at
+ * instruction i); sched[i] >= 0 is kept. 0 ok */
+int kep_autosched(char *const *text, const int *target, int n, int *sched, char *err, int errlen);
 
 /* test hook: the forms table, so a test can flip one bit of one form and see the corpus fail */
 u64 *kep_form_bits(int i);
