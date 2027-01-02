@@ -13,14 +13,21 @@
  *
  * Rules (ssh spec §8, netboot spec §6.2): keys only; sources outside RFC 1918 or outside our own
  * subnet are refused; a source that fails auth waits 2^n s (max 300 s) before it may try again;
- * one session at a time; 30 s to authenticate, 10 min idle. Driven by ba_ssh_server_poll() from
- * the serve loop and the REPL's key wait; it never blocks.
+ * SSH_SESSIONS connections at once (so a held `ssh -L` doesn't lock out commands); 30 s to
+ * authenticate, 10 min idle. Driven by ba_ssh_server_poll() from the serve loop and the REPL's
+ * key wait; it never blocks.
+ *
+ * direct-tcpip (ssh -L / -W, spec §13): a forward to 127.0.0.1 / localhost / our own address
+ * on the port being served becomes an HTTP request slot (ba_http_vslot_*) fed from the channel;
+ * the handler's tcp4_send / tcp4_close land in ba_ssh_vconn_send / _close here. While a
+ * handler sends, the session is flushed with commands held (they run at the next poll).
  */
 
 #include "efi.h"
 #include "efi/ns_net.h"
 #include "efi/ba_entropy.h"
 #include "efi/ssh_server.h"
+#include "efi/http_vslot.h"
 #include "ssh/ba_ssh.h"
 #include "ssh/ba_ssh_keys.h"
 
@@ -46,11 +53,28 @@ static UINTN    g_keys_len;
 static int      g_listening;
 static int      g_in_poll;
 
+#define SSH_SESSIONS 2             /* the two pool slots HTTP leaves free (HTTP_SLOTS) */
+#define SEND_STALL_MS 30000        /* a forwarded send with no progress this long fails */
+
+typedef struct {
+    ba_ssh ssh;
+    ns_tcp_conn *conn;
+    uint8_t peer[4];
+    uint64_t start_ms, last_ms;
+    uint8_t buf[4096];             /* received, not yet taken by the core */
+    UINTN have;
+} ssh_sess;
+
+/* A forwarded channel serving one HTTP request */
+typedef struct {
+    int used;
+    int dead;                      /* the channel or the connection is gone: sends fail */
+    int sess, ch, slot;
+} ssh_vconn;
+
 static ba_ssh_config g_cfg;
-static ba_ssh g_sess;
-static ns_tcp_conn *g_conn;
-static uint8_t g_peer[4];
-static uint64_t g_start_ms, g_last_ms;
+static ssh_sess g_s[SSH_SESSIONS];
+static ssh_vconn g_vc[SSH_SESSIONS][BA_SSH_MAX_FWD];
 static int g_after_session;        /* 1 = reboot, 2 = shutdown once the output is sent */
 
 static struct { uint8_t ip[4]; int fails; uint64_t until_ms; } g_backoff[BACKOFF_SLOTS];
@@ -182,6 +206,99 @@ static int cb_exec(void *ctx, const char *cmd, char *out, size_t cap, size_t *le
     return r == -2 ? BA_SSH_EXEC_BLOCKED : 0;
 }
 
+/* ---- direct-tcpip: forwards into the HTTP server ---- */
+
+static int sess_index(const ba_ssh *s) {
+    for (int i = 0; i < SSH_SESSIONS; i++)
+        if (&g_s[i].ssh == s) return i;
+    return -1;
+}
+
+static int is_own_host(const char *h) {
+    const char *names[2] = { "127.0.0.1", "localhost" };
+    for (int k = 0; k < 2; k++) {
+        const char *a = names[k], *b = h;
+        while (*a && *a == *b) { a++; b++; }
+        if (!*a && !*b) return 1;
+    }
+    /* our own address, dotted */
+    const uint8_t *ip = ns_get_state()->ip;
+    const char *p = h;
+    for (int i = 0; i < 4; i++) {
+        uint32_t v = 0;
+        int digits = 0;
+        while (*p >= '0' && *p <= '9' && digits < 4) { v = v * 10 + (uint32_t)(*p++ - '0'); digits++; }
+        if (!digits || v != ip[i]) return 0;
+        if (i < 3 && *p++ != '.') return 0;
+    }
+    return *p == 0;
+}
+
+static uint32_t cb_fwd_open(ba_ssh *s, int ch, const char *host, uint32_t port) {
+    int si = sess_index(s);
+    if (si < 0 || port == 0 || port > 65535 || !is_own_host(host)) return 0;
+    ssh_vconn *vc = &g_vc[si][ch];
+    if (vc->used) return 0;                  /* an old request on this channel is still running */
+    int slot = ba_http_vslot_open((uint16_t)port, vc);
+    if (slot < 0) return 0;                  /* not serving on that port, or no free slot */
+    vc->used = 1;
+    vc->dead = 0;
+    vc->sess = si;
+    vc->ch = ch;
+    vc->slot = slot;
+    return BA_HTTP_VSLOT_WINDOW;
+}
+
+static void cb_fwd_data(ba_ssh *s, int ch, const uint8_t *d, size_t n) {
+    int si = sess_index(s);
+    if (si < 0 || !g_vc[si][ch].used || g_vc[si][ch].dead) return;
+    ba_http_vslot_data(g_vc[si][ch].slot, d, n);
+}
+
+static void cb_fwd_end(ba_ssh *s, int ch, int eof) {
+    int si = sess_index(s);
+    if (si < 0 || !g_vc[si][ch].used || g_vc[si][ch].dead) return;
+    if (!eof) g_vc[si][ch].dead = 1;
+    ba_http_vslot_end(g_vc[si][ch].slot, eof);
+}
+
+static int session_io(ssh_sess *S);
+
+/* A handler's send on a forwarded connection: into the channel, flushing the session (commands
+ * held) until all of it is out or the client stops taking it. */
+int ba_ssh_vconn_send(void *v, const void *data, size_t len) {
+    ssh_vconn *vc = (ssh_vconn *)v;
+    const uint8_t *d = (const uint8_t *)data;
+    uint64_t last = now_ms();
+    for (;;) {
+        if (vc->dead) return -1;
+        ssh_sess *S = &g_s[vc->sess];
+        if (len) {
+            size_t k = ba_ssh_fwd_send(&S->ssh, vc->ch, d, len);
+            d += k;
+            len -= k;
+            if (k) last = now_ms();
+        }
+        ns_poll();
+        if (!g_in_poll) {
+            g_in_poll = 1;
+            int held = S->ssh.hold;
+            S->ssh.hold = 1;
+            session_io(S);
+            if (S->conn) S->ssh.hold = held;
+            g_in_poll = 0;
+        }
+        if (!len) return vc->dead ? -1 : 0;
+        if (now_ms() - last > SEND_STALL_MS) return -1;
+    }
+}
+
+void ba_ssh_vconn_close(void *v) {
+    ssh_vconn *vc = (ssh_vconn *)v;
+    if (!vc->dead && g_s[vc->sess].conn) ba_ssh_fwd_close(&g_s[vc->sess].ssh, vc->ch);
+    vc->used = 0;
+}
+
 /* ---- host key ---- */
 
 static int load_host_seed(uint8_t seed[32]) {
@@ -233,7 +350,10 @@ void ba_ssh_server_start(void) {
     g_cfg.random = CODE_ADDR(cb_random);
     g_cfg.exec = CODE_ADDR(cb_exec);
     g_cfg.log = CODE_ADDR(cb_log);
-    if (ns_tcp_listen(g_port, 2) != 0) {
+    g_cfg.fwd_open = CODE_ADDR(cb_fwd_open);
+    g_cfg.fwd_data = CODE_ADDR(cb_fwd_data);
+    g_cfg.fwd_end = CODE_ADDR(cb_fwd_end);
+    if (ns_tcp_listen(g_port, SSH_SESSIONS) != 0) {
         efi_print_ascii("  ssh: NOT started: no listener slot\r\n");
         return;
     }
@@ -271,90 +391,106 @@ static int backoff_slot(const uint8_t ip[4], int create) {
     return free_slot;
 }
 
-static void end_session(void) {
+static void end_session(ssh_sess *S) {
     int slot;
-    if (!g_sess.authed) {
-        slot = backoff_slot(g_peer, 1);
+    if (!S->ssh.authed) {
+        slot = backoff_slot(S->peer, 1);
         int f = ++g_backoff[slot].fails;
         uint64_t wait = f >= 9 ? 300000 : (uint64_t)1000 << (f - 1);
         if (wait > 300000) wait = 300000;
         g_backoff[slot].until_ms = now_ms() + wait;
-    } else if ((slot = backoff_slot(g_peer, 0)) >= 0) {
+    } else if ((slot = backoff_slot(S->peer, 0)) >= 0) {
         g_backoff[slot].fails = 0;
     }
-    ns_tcp_close(g_conn);
-    g_conn = 0;
-    ba_ssh_wipe(&g_sess);
+    int si = (int)(S - g_s);
+    for (int ch = 0; ch < BA_SSH_MAX_FWD; ch++) {
+        ssh_vconn *vc = &g_vc[si][ch];
+        if (vc->used && !vc->dead) { vc->dead = 1; ba_http_vslot_end(vc->slot, 0); }
+    }
+    ns_tcp_close(S->conn);
+    S->conn = 0;
+    S->have = 0;
+    ba_ssh_wipe(&S->ssh);
+}
+
+/* Move bytes both ways for one session until nothing moves. Returns 0 once the session ended. */
+static int session_io(ssh_sess *S) {
+    if (!S->conn) return 0;
+    for (int round = 0; round < 64; round++) {
+        const uint8_t *o;
+        size_t on = ba_ssh_out(&S->ssh, &o);
+        int progress = 0;
+        if (on) {
+            int w = ns_tcp_write(S->conn, o, on > 0x7fffffff ? 0x7fffffff : (int)on);
+            if (w == NS_TCP_RESET) { end_session(S); return 0; }
+            if (w > 0) { ba_ssh_sent(&S->ssh, (size_t)w); progress = 1; }
+        }
+        if (S->have < sizeof(S->buf)) {
+            int r = ns_tcp_read(S->conn, S->buf + S->have, (int)(sizeof(S->buf) - S->have));
+            if (r < 0) { end_session(S); return 0; }
+            if (r > 0) { S->have += (UINTN)r; S->last_ms = now_ms(); }
+        }
+        if (S->have) {
+            size_t used = ba_ssh_feed(&S->ssh, S->buf, S->have);
+            for (UINTN i = used; i < S->have; i++) S->buf[i - used] = S->buf[i];
+            S->have -= used;
+            if (used) progress = 1;
+        } else {
+            int pending = S->ssh.cmd_pending;
+            ba_ssh_poll(&S->ssh);               /* input that waited behind a command */
+            if (pending && !S->ssh.cmd_pending) progress = 1;
+        }
+        /* ns_tcp_close sends what is left, then FIN; only a reboot/shutdown waits for the ACKs */
+        if (ba_ssh_done(&S->ssh) && (!g_after_session || ns_tcp_unsent(S->conn) == 0)) {
+            end_session(S);
+            return 0;
+        }
+        uint64_t t = now_ms();
+        if ((!S->ssh.authed && t - S->start_ms > 30000) || t - S->last_ms > 600000) {
+            efi_print_ascii("  ssh: session timed out\r\n");
+            end_session(S);
+            return 0;
+        }
+        if (!progress) break;
+    }
+    return 1;
 }
 
 /* ---- poll ---- */
 
+static void accept_one(void) {
+    ssh_sess *S = 0;
+    for (int i = 0; i < SSH_SESSIONS && !S; i++)
+        if (!g_s[i].conn) S = &g_s[i];
+    if (!S) return;                         /* all busy: the next one waits in the listen backlog */
+    ns_tcp_conn *c = ns_tcp_accept(g_port);
+    if (!c) return;
+    uint16_t pport;
+    ns_tcp_peer(c, S->peer, &pport);
+    int slot = backoff_slot(S->peer, 0);
+    if (!lan_ok(S->peer)) {
+        efi_print_ascii("  ssh: refused a connection from outside the LAN / subnet\r\n");
+        ns_tcp_close(c);
+    } else if (slot >= 0 && now_ms() < g_backoff[slot].until_ms) {
+        ns_tcp_close(c);                    /* still backing off after failed auth */
+    } else if (ba_entropy_reseed() != 0 || ba_ssh_init(&S->ssh, &g_cfg) != 0) {
+        efi_print_ascii("  ssh: refused: no entropy\r\n");
+        ns_tcp_close(c);
+    } else {
+        S->conn = c;
+        S->have = 0;
+        S->ssh.app = S;
+        S->start_ms = S->last_ms = now_ms();
+    }
+}
+
 void ba_ssh_server_poll(void) {
     if (!g_listening || g_in_poll) return;
     g_in_poll = 1;
-
-    if (!g_conn) {
-        ns_tcp_conn *c = ns_tcp_accept(g_port);
-        if (c) {
-            uint16_t pport;
-            ns_tcp_peer(c, g_peer, &pport);
-            int slot = backoff_slot(g_peer, 0);
-            if (!lan_ok(g_peer)) {
-                efi_print_ascii("  ssh: refused a connection from outside the LAN / subnet\r\n");
-                ns_tcp_close(c);
-            } else if (slot >= 0 && now_ms() < g_backoff[slot].until_ms) {
-                ns_tcp_close(c);                   /* still backing off after failed auth */
-            } else if (ba_entropy_reseed() != 0 || ba_ssh_init(&g_sess, &g_cfg) != 0) {
-                efi_print_ascii("  ssh: refused: no entropy\r\n");
-                ns_tcp_close(c);
-            } else {
-                g_conn = c;
-                g_start_ms = g_last_ms = now_ms();
-            }
-        }
-    }   /* one session at a time: a second connection waits in the listen backlog */
-
-    if (g_conn) {
-        static uint8_t buf[4096];
-        static UINTN have;
-        for (int round = 0; round < 64; round++) {
-            const uint8_t *o;
-            size_t on = ba_ssh_out(&g_sess, &o);
-            int progress = 0;
-            if (on) {
-                int w = ns_tcp_write(g_conn, o, on > 0x7fffffff ? 0x7fffffff : (int)on);
-                if (w == NS_TCP_RESET) { have = 0; end_session(); break; }
-                if (w > 0) { ba_ssh_sent(&g_sess, (size_t)w); progress = 1; }
-            }
-            if (have < sizeof(buf)) {
-                int r = ns_tcp_read(g_conn, buf + have, (int)(sizeof(buf) - have));
-                if (r < 0) { have = 0; end_session(); break; }
-                if (r > 0) { have += (UINTN)r; g_last_ms = now_ms(); }
-            }
-            if (have) {
-                size_t used = ba_ssh_feed(&g_sess, buf, have);
-                for (UINTN i = used; i < have; i++) buf[i - used] = buf[i];
-                have -= used;
-                if (used) progress = 1;
-            }
-            /* ns_tcp_close sends what is left, then FIN; only a reboot/shutdown waits for the ACKs */
-            if (ba_ssh_done(&g_sess) && (!g_after_session || ns_tcp_unsent(g_conn) == 0)) {
-                have = 0;
-                end_session();
-                break;
-            }
-            uint64_t t = now_ms();
-            if ((!g_sess.authed && t - g_start_ms > 30000) || t - g_last_ms > 600000) {
-                efi_print_ascii("  ssh: session timed out\r\n");
-                have = 0;
-                end_session();
-                break;
-            }
-            if (!progress) break;
-        }
-    }
-
-    if (!g_conn && g_after_session) {
+    accept_one();
+    int live = 0;
+    for (int i = 0; i < SSH_SESSIONS; i++) live += session_io(&g_s[i]);
+    if (!live && g_after_session) {
         if (g_after_session == 2) efi_shutdown();
         efi_reboot();
     }

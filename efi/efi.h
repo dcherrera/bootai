@@ -863,6 +863,7 @@ typedef struct {
     EFI_HANDLE child_handle;       /* UEFI path */
     ns_tcp_conn *ns_conn;          /* Custom path (Dell) — NULL on UEFI */
     uint16_t ns_port;              /* Custom path listener: its port */
+    void *vconn;                   /* an SSH-forwarded request (efi/http_vslot.h), else NULL */
 } tcp4_conn_t;
 
 /* TCP4 server primitives */

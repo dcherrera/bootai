@@ -498,9 +498,22 @@ size_t ba_ssh_feed(ba_ssh *s, const uint8_t *d, size_t n) {
     s->in_len += take;
     used += take;
 
-    while (s->state != BA_SSH_CLOSED && ba_ssh_out_free(s) >= 4096 && read_packet(s)) {}
-    if (s->state == BA_SSH_CONNECTED) ba_ssh_channel_pump(s);
+    ba_ssh_poll(s);
     return s->state == BA_SSH_CLOSED ? n : used;
+}
+
+void ba_ssh_poll(ba_ssh *s) {
+    if (s->state == BA_SSH_VERSION || s->state == BA_SSH_CLOSED) return;
+    for (int round = 0; round < 16; round++) {
+        int progress = 0;
+        while (s->state != BA_SSH_CLOSED && ba_ssh_out_free(s) >= 4096 && !s->cmd_pending && read_packet(s))
+            progress = 1;
+        if (s->state != BA_SSH_CONNECTED) return;
+        int pending = s->cmd_pending;
+        ba_ssh_channel_pump(s);
+        if (pending && !s->cmd_pending) progress = 1;
+        if (!progress) return;
+    }
 }
 
 int ba_ssh_init(ba_ssh *s, const ba_ssh_config *cfg) {
