@@ -488,7 +488,10 @@ static int run_warp(warp *wp) {
                     else if (rreg(wp, l, (int)F(w, 0x17, 8), &cnt, pc, w)) return -1;
                     break;
                 }
-            if (id || cnt) return fail(FSM_BARRIER, pc, w);
+            /* barrier 0 for the whole CTA: a count of 0 or of every thread in it */
+            /* the die refuses a bar the QMD's BARRIER_COUNT does not cover (MP warp error 0x11) */
+            if (id >= L->barriers) return fail(FSM_BARRIER, pc, w);
+            if (id || (cnt && cnt != L->block[0] * L->block[1] * L->block[2])) return fail(FSM_UNMODELED, pc, w);
             wp->waiting = 1;
             continue;
         }

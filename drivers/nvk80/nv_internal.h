@@ -490,12 +490,15 @@ void      nv_cmd_grctx(int die, int compute);
 #define NV_FIXTURE_WORDS 2048        /* 16 CTAs x 128 threads */
 #define NV_TLS_PER_MP    0x20000u    /* 64 warps x a 0x800 call/return stack, Mesa's CRS size, no local memory */
 #define NV_TLS_MPS       16          /* room for every MP id of a GK110-class die (15 SMX) */
+#define NV_DATA_PA       0x02000000ull   /* compute data (nv_compute.c): VRAM after the arena */
+#define NV_DATA_BYTES    0x10000000ull   /* 256 MB */
+#define NV_DATA_VA       0x30000000ull   /* where the channels' VM maps it */
 enum { NV_KBIN_OK, NV_KBIN_SHORT, NV_KBIN_MAGIC, NV_KBIN_VERSION, NV_KBIN_SIZE, NV_KBIN_SUM, NV_KBIN_CODE,
        NV_KBIN_SCHED, NV_KBIN_REGS, NV_KBIN_BLOCK, NV_KBIN_SHARED, NV_KBIN_LOCAL, NV_KBIN_CB0, NV_KBIN_PARAMS,
-       NV_KBIN_CONST, NV_KBIN_NAME, NV_KBIN_NOMEM };
+       NV_KBIN_CONST, NV_KBIN_NAME, NV_KBIN_NOMEM, NV_KBIN_BARRIERS };
 typedef struct {
     const uint8_t *blob;
-    uint32_t bytes, code_off, code_bytes, regs, shared, local, block[3], nparams, param_off,
+    uint32_t bytes, code_off, code_bytes, regs, shared, local, barriers, block[3], nparams, param_off,
              const_off, const_bytes, const_cb0, cb0_bytes;
     const char *name;
 } nv_kbin;
@@ -520,6 +523,7 @@ typedef struct {
 typedef struct {
     int      stage, setup_done;
     uint32_t arena, gen;                  /* nv_arena_gen when made; bumped on every remake */
+    uint32_t data_gen;                    /* gen when the data region was mapped (nv_compute.c) */
     uint64_t code, qmd, sem, out, tls;    /* VRAM: code segment, QMDs and releases (16 B each), fixture out */
     uint32_t code_used, seq, sem_seen, words, good, first_bad, bad_val;
     uint64_t ns;                          /* the fixture's last run: kick to release */
@@ -527,7 +531,7 @@ typedef struct {
 } nv_kernel;
 typedef struct {
     uint64_t cb0, sem;
-    uint32_t cb0_size, payload, grid[3], block[3], regs, shared, program, four_words;
+    uint32_t cb0_size, payload, grid[3], block[3], regs, shared, program, four_words, barriers;
 } nv_qmd_args;
 uint64_t    nv_ptimer_ns(const nv_gpu *g);
 int         nv_kbin_parse(const uint8_t *b, uint32_t n, nv_kbin *k);   /* NV_KBIN_* */
@@ -545,6 +549,7 @@ int         nv_gr_kernel(const nv_gpu *g, nv_grctx *r, nv_kernel *k);
 int         nv_gr_kernel_n(const nv_gpu *g, nv_grctx *r, nv_kernel *k, uint32_t launches, int one_word, nv_klaunch *l);
 void        nv_put_launch_times(const nv_klaunch *l);
 void        nv_cmd_kernel(int die, uint32_t launches, int one_word);
+void        nv_mv_patch(int die, uint32_t k, uint32_t lo, uint32_t hi);
 void     nv_cmd_fifo(int die, const char *op);
 
 /* ---- printing helpers (nv_cmd.c) ---- */

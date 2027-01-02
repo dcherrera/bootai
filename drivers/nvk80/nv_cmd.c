@@ -749,6 +749,16 @@ int nv_cmd(const char *s) {
         nv_cmd_grctx(die, is(&a, 2, "compute"));
         return 0;
     }
+    if (is(&a, 0, "gr") && die >= 0 && (a.n == 4 || a.n == 6) && is(&a, 2, "mvpatch")) {
+        uint64_t kk, lo = 0x001c003cu, hi = 0x18000000u;   /* default: exit */
+        if (num(&a, 3, &kk) != 0 || kk > 400 || (a.n == 6 && (num(&a, 4, &lo) != 0 || num(&a, 5, &hi) != 0)) ||
+            lo > 0xffffffffu || hi > 0xffffffffu) {
+            nv_puts("  gpu: gr N mvpatch K [LO HI]   (debug; default word: exit; K 0 = off)\r\n");
+            return 0;
+        }
+        nv_mv_patch(die, (uint32_t)kk, (uint32_t)lo, (uint32_t)hi);
+        return 0;
+    }
     if (is(&a, 0, "gr") && die >= 0 && a.n >= 3 && a.n <= 5 && is(&a, 2, "kernel")) {
         uint64_t nl = 1;
         int one = a.n == 5 && is(&a, 4, "oneword");

@@ -32,6 +32,10 @@ code segment (each kernel at its own PROGRAM_OFFSET), gives it a cb0 with its co
 launches it: parameters into cb0, one QMD per launch from the header, up to 16 launches in one kick,
 each released with a timestamp. The host tests run launched kernels on `tests/fake_sm.c`, a
 functional GK110 SM for the forms kepas emits.
+
+Compute for the host (`nvk80.h`, `nv_compute.c`): `nvk80_matvec_q8` moves data through the copy engine
+into a VRAM region after the arena (256 MB, mapped into the channels' VM) and runs the Q8 matvec,
+the same float operations in the same order as BootAI's `matvec_q8`, so the result is bit-exact.
     tools/nvk80/kepas_check.sh ENVYAS   re-run the envyas comparison (an envytools build, not in the repo)
 
 Bring-up on a die (in this order; each prints what it read back):
@@ -57,6 +61,11 @@ Bring-up on a die (in this order; each prints what it read back):
                            each writes pattern ^ its index) through the NVKB loader (nv_kbin.c), L launches
                            in one kick (1..16), every word read back; with L > 1 the launches' release
                            timestamps and the time from one launch to the next
+
+    gpu matvec N ROWS COLS [L] | gpu matvec N qwen
+                           (BootAI's side, efi/gpu_matvec.c) BootAI's CPU matvec_q8 and kernels/matvec_q8.kas on
+                           die N on the same weights, every output compared as bits; launch to launch, GB/s
+    gpu gr N mvpatch K [LO HI]  debug: the next matvec loads with instruction K replaced (default: exit)
 
     gpu devinit N parse    walk the scripts without running them; `make nvk80-nvinit` builds
                            build/nvk80/nvinit, which runs them over a VBIOS file against a register file

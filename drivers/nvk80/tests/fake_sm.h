@@ -21,7 +21,7 @@ enum { FSM_OK, FSM_FETCH, FSM_ILLEGAL, FSM_REG, FSM_GLOBAL, FSM_SHARED, FSM_CONS
 typedef struct {
     uint64_t inst;              /* the channel's instance block (its VM) */
     uint64_t code_va;           /* CODE_ADDRESS + PROGRAM_OFFSET */
-    uint32_t grid[3], block[3], regs, shared;
+    uint32_t grid[3], block[3], regs, shared, barriers;
     uint64_t cb0_va;
     uint32_t cb0_size;
 } fake_sm_launch;

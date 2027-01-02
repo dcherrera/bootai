@@ -61,8 +61,10 @@ set b32 $p1 $p2 ge s32 $r1 -0x1
 set b32 $p0 0x1 ne u32 $r1 0x0 and $p1
 set b32 $p0 0x1 eq s32 $r1 0x5 or not $p2
 set b32 $p0 0x1 true u32 $r1 0x0 xor $p3
-bar sync 0x0 0x0 0x1
 bar sync $r1 $r2 $p1
+bar sync $r3 0xfff $p2
+bar sync 0x5 $r4 0x1
+bar sync 0x1 0x20 0x1
 nop
 $p0 nop
 mov b32 $r0 $tidx

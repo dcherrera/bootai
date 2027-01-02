@@ -115,8 +115,8 @@ static void rms_norm_per_head(float *vec, const float *w, int n_heads,
  * W8A32: only weights are quantized, activations stay float32.
  * SSE vectorized: int8→int32 sign extension + cvtdq2ps, 8-wide unroll.
  * GCC compiles v4si = {row[j]..row[j+3]} into pmovsxbd at -O2+. */
-static void matvec_q8(const float *x, const ba_q8_weight *q, float *out,
-                       int rows, int cols, int8_t *q8_buf) {
+void ba_matvec_q8(const float *x, const ba_q8_weight *q, float *out,
+                  int rows, int cols, int8_t *q8_buf) {
     (void)q8_buf;  /* not needed for W8A32 */
 
     for (int i = 0; i < rows; i++) {
@@ -209,7 +209,7 @@ static inline void matvec_dispatch(const float *x, const float *w_f32,
                                     int rows, int cols, int quant,
                                     int8_t *q8_buf) {
     if (quant == 2)
-        matvec_q8(x, w_q8, out, rows, cols, q8_buf);
+        ba_matvec_q8(x, w_q8, out, rows, cols, q8_buf);
     else
         matvec_f32(x, w_f32, out, rows, cols);
 }
@@ -380,7 +380,7 @@ float* ba_qwen_forward(ba_model *m, int token) {
         matvec_f32(ws->ln_buf, m->lm_head, ws->logits, cfg->vocab_size, c);
     } else if (m->lm_head_q8.data) {
         /* Q8 path (streamed loader — quantized from F16 embed at load) */
-        matvec_q8(ws->ln_buf, &m->lm_head_q8, ws->logits, cfg->vocab_size, c, ws->q8_buf);
+        ba_matvec_q8(ws->ln_buf, &m->lm_head_q8, ws->logits, cfg->vocab_size, c, ws->q8_buf);
     } else {
         /* F16 fallback */
         matvec_f16(ws->ln_buf, m->embed_f16, ws->logits, cfg->vocab_size, c);

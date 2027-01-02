@@ -33,7 +33,9 @@ enum {
     NVKB_H_CONST_OFF, NVKB_H_CONST_BYTES, NVKB_H_CONST_CB0,
     NVKB_H_CB0_BYTES,                  /* parameters + constants, rounded to 16 */
     NVKB_H_NAME_OFF,
+    NVKB_H_BARRIERS,                   /* barriers the code uses (bar sync ids 0..N-1), the QMD's BARRIER_COUNT */
     NVKB_H_FLAGS,                      /* 0 */
+    NVKB_H_RSVD,                       /* 0: keeps the header (and the code after it) 8-byte aligned */
     NVKB_H_WORDS
 };
 #define NVKB_HDR_BYTES   (NVKB_H_WORDS * 4u)
@@ -50,6 +52,7 @@ enum { NVKB_KIND_U32 = 1, NVKB_KIND_F32 = 2, NVKB_KIND_U64 = 3 };   /* U64: a de
 #define NVKB_MAX_SHARED   (48u * 1024u)
 #define NVKB_MAX_CB0      0x10000u
 #define NVKB_MAX_PARAMS   32u
+#define NVKB_MAX_BARRIERS 16u
 
 static inline uint32_t nvkb_fnv1a(const uint8_t *p, uint32_t n) {
     uint32_t h = 0x811c9dc5u;

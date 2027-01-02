@@ -33,7 +33,7 @@ typedef struct {
     uint32_t blob_bytes;
     char    *listing;        /* envytools syntax with the sched words written out (not in raw mode) */
     char     name[64];
-    int      regs, block[3];
+    int      regs, block[3], barriers;
     uint32_t shared, local;
 } kep_out;
 

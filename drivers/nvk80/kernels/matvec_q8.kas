@@ -1,0 +1,178 @@
+// matvec_q8.kas: out[rows] = W_q8[rows, cols] @ x[cols], BootAI's Q8 (model/qwen2.c matvec_q8): int8
+// weights row-major, one f32 scale per row, f32 activations. The same float operations in the same
+// order as matvec_q8 (-O3 -msse4.2, no FMA), so the result is bit-exact:
+//   16 lanes, lane m = 4a + l of SSE accumulator acc_a: acc_a[l] += (float)w[j+m] * x[j+m] for
+//   j = 0, 16, ... while j + 15 < cols; each product rounded, then added; if 8 columns remain, one
+//   more step into acc0 and acc1; t_l = (acc0[l] + acc1[l]) + (acc2[l] + acc3[l]);
+//   sum = (t0 + t2) + (t1 + t3); then sum += (float)w[j] * x[j] for each column left; out = sum * scale.
+// Here thread a of a row's quad holds acc_a (4 registers). It reads w[j+4a .. j+4a+3] as one word
+// and x[j+4a .. j+4a+3] as 16 bytes of shared memory. shfl bfly 1 then 2 gives every thread of the
+// quad the t_l of that tree; thread 0 of the quad stores.
+// 256 threads = 64 rows per CTA; x (cols floats) is loaded into shared memory once per CTA.
+// The caller keeps to: cols % 4 == 0, cols <= 3072 (12 KB shared), rows >= 1, grid = ceil(rows / 64),
+// and addresses below 4 GB (32-bit global addressing).
+.kernel matvec_q8
+.block 256
+.shared 0x3000
+.param u64 w          // int8 [rows * cols]
+.param u64 scales     // f32 [rows]
+.param u64 x          // f32 [cols]
+.param u64 out        // f32 [rows]
+.param u32 rows
+.param u32 cols
+    mov b32 $r0 $tidx
+    mov b32 $r1 $ctaidx
+    and b32 $r2 $r0 0x3                // a: the thread's accumulator
+    shr u32 $r3 $r0 clamp 0x2
+    add b32 $r3 (shl $r1 0x6) $r3      // row = ctaid * 64 + tid / 4
+    set $p1 0x1 ge u32 $r3 c0[rows]    // a row past the end: load x, then leave
+    // x into shared memory: ceil(cols / 256) rounds, every thread in each (no divergence)
+    mov b32 $r4 c0[x]
+    mov b32 $r7 c0[cols]
+    add b32 $r7 $r7 0xff
+    shr u32 $r7 $r7 clamp 0x8
+    mov b32 $r6 $r0                    // index
+    set b32 $p0 0x1 eq u32 $r7 0x0
+    $p0 bra #xdone
+xload:
+    set $p0 0x1 lt u32 $r6 c0[cols]
+    add b32 $r8 (shl $r6 0x2) $r4
+    $p0 ld b32 $r9 ca g[$r8]
+    shl b32 $r10 $r6 clamp 0x2
+    $p0 st b32 s[$r10] $r9
+    add b32 $r6 $r6 0x100
+    add b32 $r7 $r7 -0x1
+    set b32 $p0 0x1 ne u32 $r7 0x0
+    $p0 bra #xload
+xdone:
+    bar sync 0x0 0x0 0x1               // barrier 0, every thread: kepas encodes it as Mesa does (immediates)
+    $p1 exit
+    mul $r30 u32 $r3 u32 c0[cols]      // row * cols
+    add b32 $r11 $r30 c0[w]            // &w[row * cols]
+    add b32 $r11 (shl $r2 0x2) $r11    // + 4a
+    shl b32 $r12 $r2 clamp 0x4         // x: shared byte offset 16a
+    mov b32 $r20 0x0                   // acc_a, lanes 0..3 (+0.0, as _mm_setzero_ps)
+    mov b32 $r21 0x0
+    mov b32 $r22 0x0
+    mov b32 $r23 0x0
+    mov b32 $r13 c0[cols]
+    shr u32 $r13 $r13 clamp 0x4        // steps of 16
+    set b32 $p0 0x1 eq u32 $r13 0x0
+    $p0 bra #cleanup
+main:
+    ld b32 $r14 ca g[$r11]             // w[j+4a .. j+4a+3]
+    ld b128 $r16q s[$r12]              // x[j+4a .. j+4a+3]
+    shl b32 $r24 $r14 clamp 0x18       // each byte to a signed int, then to float (exact)
+    shr s32 $r24 $r24 clamp 0x18
+    shl b32 $r25 $r14 clamp 0x10
+    shr s32 $r25 $r25 clamp 0x18
+    shl b32 $r26 $r14 clamp 0x8
+    shr s32 $r26 $r26 clamp 0x18
+    shr s32 $r27 $r14 clamp 0x18
+    cvt rn f32 $r24 s32 $r24
+    cvt rn f32 $r25 s32 $r25
+    cvt rn f32 $r26 s32 $r26
+    cvt rn f32 $r27 s32 $r27
+    mul rn f32 $r24 $r24 $r16          // each product rounded ...
+    mul rn f32 $r25 $r25 $r17
+    mul rn f32 $r26 $r26 $r18
+    mul rn f32 $r27 $r27 $r19
+    add rn f32 $r20 $r20 $r24          // ... then added
+    add rn f32 $r21 $r21 $r25
+    add rn f32 $r22 $r22 $r26
+    add rn f32 $r23 $r23 $r27
+    add b32 $r11 $r11 0x10
+    add b32 $r12 $r12 0x40
+    add b32 $r13 $r13 -0x1
+    set b32 $p0 0x1 ne u32 $r13 0x0
+    $p0 bra #main
+cleanup:
+    // 8 columns left (cols % 16 >= 8): one step of 4 into acc0 (a = 0) and acc1 (a = 1)
+    mov b32 $r13 c0[cols]
+    and b32 $r13 $r13 0xf
+    set b32 $p0 0x1 lt u32 $r13 0x8
+    $p0 bra #reduce
+    set b32 $p2 0x1 lt u32 $r2 0x2
+    $p2 ld b32 $r14 ca g[$r11]
+    $p2 ld b128 $r16q s[$r12]
+    shl b32 $r24 $r14 clamp 0x18
+    shr s32 $r24 $r24 clamp 0x18
+    shl b32 $r25 $r14 clamp 0x10
+    shr s32 $r25 $r25 clamp 0x18
+    shl b32 $r26 $r14 clamp 0x8
+    shr s32 $r26 $r26 clamp 0x18
+    shr s32 $r27 $r14 clamp 0x18
+    cvt rn f32 $r24 s32 $r24
+    cvt rn f32 $r25 s32 $r25
+    cvt rn f32 $r26 s32 $r26
+    cvt rn f32 $r27 s32 $r27
+    mul rn f32 $r24 $r24 $r16
+    mul rn f32 $r25 $r25 $r17
+    mul rn f32 $r26 $r26 $r18
+    mul rn f32 $r27 $r27 $r19
+    $p2 add rn f32 $r20 $r20 $r24
+    $p2 add rn f32 $r21 $r21 $r25
+    $p2 add rn f32 $r22 $r22 $r26
+    $p2 add rn f32 $r23 $r23 $r27
+reduce:
+    // t_l = (acc0 + acc1) + (acc2 + acc3): bfly 1 pairs a with a ^ 1, bfly 2 the pairs
+    shfl bfly b32 0x1 $r24 $r20 0x1 0x1f
+    shfl bfly b32 0x1 $r25 $r21 0x1 0x1f
+    shfl bfly b32 0x1 $r26 $r22 0x1 0x1f
+    shfl bfly b32 0x1 $r27 $r23 0x1 0x1f
+    add rn f32 $r20 $r20 $r24
+    add rn f32 $r21 $r21 $r25
+    add rn f32 $r22 $r22 $r26
+    add rn f32 $r23 $r23 $r27
+    shfl bfly b32 0x1 $r24 $r20 0x2 0x1f
+    shfl bfly b32 0x1 $r25 $r21 0x2 0x1f
+    shfl bfly b32 0x1 $r26 $r22 0x2 0x1f
+    shfl bfly b32 0x1 $r27 $r23 0x2 0x1f
+    add rn f32 $r20 $r20 $r24
+    add rn f32 $r21 $r21 $r25
+    add rn f32 $r22 $r22 $r26
+    add rn f32 $r23 $r23 $r27
+    add rn f32 $r28 $r20 $r22          // sum = (t0 + t2) + (t1 + t3)
+    add rn f32 $r29 $r21 $r23
+    add rn f32 $r28 $r28 $r29
+    // the last cols % 8 (0 or 4) columns, one by one into sum, from j = cols & ~7
+    mov b32 $r13 c0[cols]
+    and b32 $r13 $r13 0x4
+    set b32 $p0 0x1 eq u32 $r13 0x0
+    $p0 bra #scale
+    mov b32 $r13 c0[cols]
+    and b32 $r13 $r13 0xfffffff8       // j
+    add b32 $r11 $r30 $r13
+    add b32 $r11 $r11 c0[w]
+    ld b32 $r14 ca g[$r11]
+    shl b32 $r12 $r13 clamp 0x2
+    ld b128 $r16q s[$r12]
+    shl b32 $r24 $r14 clamp 0x18
+    shr s32 $r24 $r24 clamp 0x18
+    shl b32 $r25 $r14 clamp 0x10
+    shr s32 $r25 $r25 clamp 0x18
+    shl b32 $r26 $r14 clamp 0x8
+    shr s32 $r26 $r26 clamp 0x18
+    shr s32 $r27 $r14 clamp 0x18
+    cvt rn f32 $r24 s32 $r24
+    cvt rn f32 $r25 s32 $r25
+    cvt rn f32 $r26 s32 $r26
+    cvt rn f32 $r27 s32 $r27
+    mul rn f32 $r24 $r24 $r16
+    add rn f32 $r28 $r28 $r24
+    mul rn f32 $r25 $r25 $r17
+    add rn f32 $r28 $r28 $r25
+    mul rn f32 $r26 $r26 $r18
+    add rn f32 $r28 $r28 $r26
+    mul rn f32 $r27 $r27 $r19
+    add rn f32 $r28 $r28 $r27
+scale:
+    mov b32 $r4 c0[scales]
+    add b32 $r4 (shl $r3 0x2) $r4
+    ld b32 $r5 ca g[$r4]
+    mul rn f32 $r28 $r28 $r5           // out = sum * scale
+    mov b32 $r4 c0[out]
+    add b32 $r4 (shl $r3 0x2) $r4
+    set b32 $p3 0x1 eq u32 $r2 0x0
+    $p3 st b32 wb g[$r4] $r28
+    exit

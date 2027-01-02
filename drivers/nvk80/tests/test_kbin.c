@@ -189,6 +189,7 @@ static void test_launch(void) {
     CHECK((q[17] & 0x3ffff) == 0x6000 && ((q[20] >> 29) & 7) == 2 && (q[46] >> 24) == m.kb.regs,
           "QMD: 24 KB shared, the 32 KB L1 split, the image's registers");
     CHECK(!(q[24] >> 31), "QMD: four-word releases");
+    CHECK(((q[45] >> 27) & 0x1f) == 1 && m.kb.barriers == 1, "QMD: one barrier (kitchen's bar sync 0)");
 
     l.nargs = 3;
     CHECK(nv_kmod_launch(g, r, k, &m, &l) != 0 && l.stage == NV_KERNEL_ALLOC, "wrong argument count: refused");
