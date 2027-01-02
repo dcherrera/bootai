@@ -396,17 +396,17 @@ test-nvk80: $(NVK80_TEST_SRC) $(wildcard drivers/nvk80/*.h) drivers/nvk80/tests/
             drivers/nvk80/tests/test_fifo.c drivers/nvk80/tests/fake_fifo.h \
             drivers/nvk80/tests/test_gr.c drivers/nvk80/tests/fake_pgraph.h
 	mkdir -p build/test
-	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80 $(NVK80_TEST_SRC)
+	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80 $(NVK80_TEST_SRC) -lm
 	./build/test/test_nvk80
-	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_falcon $(NVK80_FAL_TEST_SRC)
+	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_falcon $(NVK80_FAL_TEST_SRC) -lm
 	./build/test/test_nvk80_falcon
-	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_devinit $(NVK80_DEVINIT_TEST_SRC)
+	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_devinit $(NVK80_DEVINIT_TEST_SRC) -lm
 	./build/test/test_nvk80_devinit
-	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_fifo $(NVK80_FIFO_TEST_SRC)
+	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_fifo $(NVK80_FIFO_TEST_SRC) -lm
 	./build/test/test_nvk80_fifo
-	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_gr $(NVK80_GR_TEST_SRC)
+	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_gr $(NVK80_GR_TEST_SRC) -lm
 	./build/test/test_nvk80_gr
-	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_kbin $(NVK80_KBIN_TEST_SRC)
+	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_kbin $(NVK80_KBIN_TEST_SRC) -lm
 	./build/test/test_nvk80_kbin
 	cc -std=c11 -Wall -Wextra -Werror -O1 -o build/test/test_nvk80_init drivers/nvk80/tests/test_init.c $(NVK80_INIT_SRC)
 	./build/test/test_nvk80_init
