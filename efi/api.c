@@ -468,6 +468,7 @@ void api_chat_completions(const char *body, int body_len, http_response *resp) {
     for (int i = 0; i < n_prompt; i++) {
         logits = ba_model_forward(g_model, &token_buf[i], 1);
         ba_http_pump();   /* serve /api and /health between tokens */
+        if (!logits) break;
     }
     uint64_t t_prefill_end = rdtsc();
 
@@ -516,6 +517,7 @@ void api_chat_completions(const char *body, int body_len, http_response *resp) {
         n_gen++;
         logits = ba_model_forward(g_model, &next, 1);
         ba_http_pump();   /* serve /api and /health between tokens */
+        if (!logits) break;
     }
     uint64_t t_decode_end = rdtsc();
     gen_buf[gen_pos] = '\0';
@@ -731,6 +733,7 @@ void api_chat_completions_stream(const char *body, int body_len,
     for (int i = 0; i < n_prompt; i++) {
         logits = ba_model_forward(g_model, &token_buf[i], 1);
         ba_http_pump();   /* serve /api and /health between tokens */
+        if (!logits) break;
     }
 
     if (!logits) {

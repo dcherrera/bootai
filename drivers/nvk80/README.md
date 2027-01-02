@@ -90,6 +90,10 @@ Bring-up on a die (in this order; each prints what it read back):
     gpu qwen N load        the loaded model's weights onto die N, the token graph recorded
     gpu qwen N layer [T]   one layer + the final norm and lm_head beside a one-layer CPU copy, T tokens:
                            q, the K/V cache slot, attention, up, silu*up, x, the norm, the logits as bits
+    gpu qwen N check [T]   the whole model beside a CPU copy: a chat prompt, then T greedy tokens; every
+                           token's logits as bits, the tokens, prefill and decode tok/s of both
+    gpu qwen N on | off    chat, /v1 and the REPL run on the die (ba_model_forward's hook), or the CPU
+    gpu qwen N prof        the last token's GPU time and GB/s per kernel
 
     gpu devinit N parse    walk the scripts without running them; `make nvk80-nvinit` builds
                            build/nvk80/nvinit, which runs them over a VBIOS file against a register file

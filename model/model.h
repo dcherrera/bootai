@@ -215,6 +215,9 @@ float* ba_model_forward(ba_model *m, const int *tokens, int n_tokens);
  * other work (BootAI: HTTP requests) while a generation runs */
 extern void (*ba_model_yield)(void);
 
+/* When set, ba_model_forward runs each token through it instead of the CPU path (BootAI: the K80
+ * die, efi/gpu_qwen_cmd.c); it returns the logits, or 0, and then ba_model_forward returns 0 */
+extern float *(*ba_model_forward_hook)(ba_model *m, int token);
 
 /* Sample next token from logits.
  * recent/n_recent: token history for repeat penalty (NULL/0 to disable). */
