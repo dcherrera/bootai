@@ -34,6 +34,7 @@
 
 /* Exit statuses an exec callback may return (anything else is passed through). */
 #define BA_SSH_EXEC_BLOCKED (-2)        /* interactive command, refused over SSH */
+#define BA_SSH_EXEC_STDIN   (-3)        /* the command reads the channel's data (stdin_data) until EOF */
 
 typedef struct ba_ssh ba_ssh;
 
@@ -44,6 +45,10 @@ typedef struct {
     /* Run one command. Writes its output into out[0..cap) and sets *out_len. Returns 0 ok,
      * BA_SSH_EXEC_BLOCKED, or another status (sent to the client as a non-zero exit). */
     int (*exec)(void *ctx, const char *cmd, char *out, size_t cap, size_t *out_len);
+    /* After exec returned BA_SSH_EXEC_STDIN: the client's data for that command, then at EOF
+     * stdin_end writes the rest of its output and returns its status (as exec does). */
+    void (*stdin_data)(void *ctx, const uint8_t *d, size_t n);
+    int  (*stdin_end)(void *ctx, char *out, size_t cap, size_t *out_len);
     /* One log line (no newline). May be NULL. */
     void (*log)(void *ctx, const char *line);
     /* direct-tcpip (RFC 4254 §7.2): open forwarded channel `ch` (0..BA_SSH_MAX_FWD-1) to
@@ -136,6 +141,7 @@ struct ba_ssh {
     uint32_t ch_peer_maxpkt;
     uint32_t ch_my_window;
     int ch_eof_in;
+    int ch_stdin;                  /* exec reads the channel's data (BA_SSH_EXEC_STDIN) */
     int ch_finish;                 /* send exit-status + EOF + CLOSE once chan_out drains */
     int ch_exit_status;
     int ch_close_sent;
