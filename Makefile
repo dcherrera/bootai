@@ -31,7 +31,8 @@ endif
 NVK80_SRC = $(addprefix drivers/nvk80/, nv_pci.c nv_chip.c nv_clk.c nv_rom.c nv_map.c nv_cmd.c nv_falcon.c nv_fal_cmd.c nv_ring.c \
             nv_vbios.c nv_init.c nv_devinit.c nv_pgob.c nv_grctx.c nv_vram.c \
             nv_mem.c nv_mmu.c nv_fifo.c nv_fifo_cmd.c nv_ce.c nv_gr.c nv_grinit.c \
-            nv_grinit_tab.c nv_kernel.c nv_kbin.c nv_compute.c nv_shim.c)
+            nv_grinit_tab.c nv_kernel.c nv_kbin.c nv_compute.c nv_shim.c nv_pstate.c nv_reclock.c \
+            nv_ramcfg.c nv_ram.c nv_ram_gddr5.c nv_ram_cmd.c)
 
 # Phase 1: EFI layer only (console + input + memory)
 EFI_SRC   = efi/main.c efi/console.c efi/input.c efi/efi_memory.c efi/reloc.c efi/install.c efi/net.c efi/net_diag.c efi/http_server.c efi/api.c efi/mgmt_api.c efi/drivers.c efi/wifi.c efi/mdns.c efi/ns_net.c efi/ns_arp.c efi/ns_ip.c efi/ns_udp.c efi/ns_dhcp.c efi/ns_tcp.c efi/ns_tcp_api.c efi/ns_snp.c efi/http_parse.c efi/http_fetch.c efi/ba_sha256.c efi/manifest.c efi/model_fetch.c efi/ba_ap.c iwn/iwn_pci.c iwn/iwn_hw.c iwn/iwn_dma.c iwn/iwn_fw.c iwn/iwn_scan.c iwn/iwn_crypto.c iwn/iwn_assoc.c iwn/iwn_eapol.c iwn/iwn_data.c iwn/iwn_ccmp.c iwn/iwn_snp.c e1000e/e1000e_hw.c rtl8111/rtl8111_hw.c rtl8111/rtl8111_ring.c rtl8111/rtl8111_cmd.c \
@@ -85,7 +86,7 @@ OVMF_CODE ?= ovmf-code.fd
 OVMF_VARS ?= ovmf-vars.fd
 
 # Targets
-.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-check-relocs nvk80-fuc nvk80-nvinit test-nvk80-fuc nvk80-kepas test-nvk80-kepas test-nvk80-fmath-full test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-fwd test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-reload test-qemu-gpu
+.PHONY: phase1 phase3 phase4 efi run run-prod clean usb img img-multi release test-iwn-crypto test-rtl8111 test-nvk80 check-nvk80-got test-check-relocs nvk80-fuc nvk80-nvinit test-nvk80-fuc nvk80-nvperf nvk80-kepas test-nvk80-kepas test-nvk80-fmath-full test-ns-snp test-ns-tcp test-ns-dhcp test-netfetch test-ingot test-qemu-netload test-qemu-rtl8139 test-qemu-load test-ssh-crypto test-ssh-session test-ssh-fwd test-ssh-openssh test-ssh test-ssh-drbg test-ssh-mlkem test-qemu-ssh test-qemu-reload test-qemu-gpu
 
 # Model files (source paths)
 MODEL_BTW ?= DownloadedModels/Qwen2.5-Coder-0.5B-Instruct/model.btw
@@ -362,7 +363,7 @@ build/nvk80/kern/%.h: drivers/nvk80/tests/kernels/%.kas $(KEPAS)
 	$(KEPAS) -o $@ $<
 nvk80-kepas: $(KEPAS)
 NVK80_KERN = $(addprefix build/nvk80/kern/, fixture.h matvec_q8.h fmath.h embed.h rmsnorm.h qknorm.h matvec_f32.h \
-             rope.h attn.h silu_mul.h)
+             rope.h attn.h silu_mul.h clock.h)
 NVK80_TEST_KERN = build/nvk80/kern/kitchen.h
 # nv_kernel.c includes the kernels' NVKB images
 drivers/nvk80/nv_kernel.o drivers/nvk80/nv_compute.o drivers/nvk80/nv_shim.o: CFLAGS += -Ibuild/nvk80/kern
@@ -377,15 +378,17 @@ test-nvk80-kepas: $(KEPAS_SRC) drivers/nvk80/tools/kepas.h drivers/nvk80/nvkb.h 
 	./build/test/test_nvk80_kepas
 
 # drivers/nvk80 (K80 Phase 0 probe) against a fake board: bridges, two GK210 dies, PROM
-NVK80_TEST_SRC = drivers/nvk80/tests/test_nv.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
-NVK80_FAL_TEST_SRC = drivers/nvk80/tests/test_falcon.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
-NVK80_FIFO_TEST_SRC = drivers/nvk80/tests/test_fifo.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
-NVK80_DEVINIT_TEST_SRC = drivers/nvk80/tests/test_devinit.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
-NVK80_KBIN_TEST_SRC = drivers/nvk80/tests/test_kbin.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
-NVK80_MV_TEST_SRC = drivers/nvk80/tests/test_matvec.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
-NVK80_FM_TEST_SRC = drivers/nvk80/tests/test_fmath.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
-NVK80_QW_TEST_SRC = drivers/nvk80/tests/test_qwen.c drivers/nvk80/tests/qwen_ref.c efi/gpu_qwen.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
-NVK80_GR_TEST_SRC = drivers/nvk80/tests/test_gr.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c $(NVK80_SRC)
+NVK80_TEST_SRC = drivers/nvk80/tests/test_nv.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c drivers/nvk80/tests/fake_clk.c $(NVK80_SRC)
+NVK80_FAL_TEST_SRC = drivers/nvk80/tests/test_falcon.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c drivers/nvk80/tests/fake_clk.c $(NVK80_SRC)
+NVK80_FIFO_TEST_SRC = drivers/nvk80/tests/test_fifo.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c drivers/nvk80/tests/fake_clk.c $(NVK80_SRC)
+NVK80_DEVINIT_TEST_SRC = drivers/nvk80/tests/test_devinit.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c drivers/nvk80/tests/fake_clk.c $(NVK80_SRC)
+NVK80_KBIN_TEST_SRC = drivers/nvk80/tests/test_kbin.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c drivers/nvk80/tests/fake_clk.c $(NVK80_SRC)
+NVK80_MV_TEST_SRC = drivers/nvk80/tests/test_matvec.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c drivers/nvk80/tests/fake_clk.c $(NVK80_SRC)
+NVK80_FM_TEST_SRC = drivers/nvk80/tests/test_fmath.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c drivers/nvk80/tests/fake_clk.c $(NVK80_SRC)
+NVK80_QW_TEST_SRC = drivers/nvk80/tests/test_qwen.c drivers/nvk80/tests/qwen_ref.c efi/gpu_qwen.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c drivers/nvk80/tests/fake_clk.c $(NVK80_SRC)
+NVK80_RC_TEST_SRC = drivers/nvk80/tests/test_reclock.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c drivers/nvk80/tests/fake_clk.c $(NVK80_SRC)
+NVK80_RAM_TEST_SRC = drivers/nvk80/tests/test_ram.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c drivers/nvk80/tests/fake_clk.c $(NVK80_SRC)
+NVK80_GR_TEST_SRC = drivers/nvk80/tests/test_gr.c drivers/nvk80/tests/fake_nv.c drivers/nvk80/tests/fake_falcon.c drivers/nvk80/tests/fake_fifo.c drivers/nvk80/tests/fake_pgraph.c drivers/nvk80/tests/fake_sm.c drivers/nvk80/tests/fake_clk.c $(NVK80_SRC)
 # the init-script interpreter alone (pure: no platform), and the host tool that runs it over a VBIOS file
 NVK80_INIT_SRC = drivers/nvk80/nv_init.c drivers/nvk80/nv_vbios.c
 # No GOT use and no absolute addresses in the driver objects, so it runs in a host that applies no
@@ -407,7 +410,9 @@ test-nvk80: $(NVK80_TEST_SRC) $(wildcard drivers/nvk80/*.h) drivers/nvk80/tests/
             drivers/nvk80/tests/test_fifo.c drivers/nvk80/tests/fake_fifo.h \
             drivers/nvk80/tests/test_gr.c drivers/nvk80/tests/fake_pgraph.h drivers/nvk80/tests/fmath_ref.h \
             drivers/nvk80/tests/test_fmath_ref.c drivers/nvk80/tests/test_fmath.c drivers/nvk80/tests/test_qwen.c \
-            drivers/nvk80/tests/qwen_ref.c drivers/nvk80/tests/qwen_ref.h efi/gpu_qwen.c efi/gpu_qwen.h
+            drivers/nvk80/tests/qwen_ref.c drivers/nvk80/tests/qwen_ref.h efi/gpu_qwen.c efi/gpu_qwen.h \
+            drivers/nvk80/tests/test_reclock.c drivers/nvk80/tests/fake_clk.c drivers/nvk80/tests/fake_clk.h \
+            drivers/nvk80/tests/test_ram.c
 	mkdir -p build/test
 	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80 $(NVK80_TEST_SRC) -lm
 	./build/test/test_nvk80
@@ -429,6 +434,10 @@ test-nvk80: $(NVK80_TEST_SRC) $(wildcard drivers/nvk80/*.h) drivers/nvk80/tests/
 	./build/test/test_nvk80_fmath
 	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -I. -o build/test/test_nvk80_qwen $(NVK80_QW_TEST_SRC) -lm
 	./build/test/test_nvk80_qwen
+	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_reclock $(NVK80_RC_TEST_SRC) -lm
+	./build/test/test_nvk80_reclock
+	cc -std=c11 -Wall -Wextra -Werror -O1 -ffp-contract=off -Ibuild/nvk80/fuc -Ibuild/nvk80/kern -o build/test/test_nvk80_ram $(NVK80_RAM_TEST_SRC) -lm
+	./build/test/test_nvk80_ram
 	cc -std=c11 -Wall -Wextra -Werror -O1 -o build/test/test_nvk80_init drivers/nvk80/tests/test_init.c $(NVK80_INIT_SRC)
 	./build/test/test_nvk80_init
 
@@ -444,6 +453,11 @@ build/nvk80/nvinit: drivers/nvk80/tools/nvinit.c $(NVK80_INIT_SRC) drivers/nvk80
 	mkdir -p build/nvk80
 	cc -std=c11 -Wall -Wextra -Werror -O1 -o $@ drivers/nvk80/tools/nvinit.c $(NVK80_INIT_SRC) drivers/nvk80/nv_rom.c
 nvk80-nvinit: build/nvk80/nvinit
+# nvperf VBIOS.rom: the VBIOS's P-states, clock steps, voltages, VID lines (nothing touches hardware)
+build/nvk80/nvperf: drivers/nvk80/tools/nvperf.c drivers/nvk80/nv_pstate.c drivers/nvk80/nv_pstate.h $(NVK80_INIT_SRC) drivers/nvk80/nv_rom.c drivers/nvk80/nv_init.h
+	mkdir -p build/nvk80
+	cc -std=c11 -Wall -Wextra -Werror -O1 -o $@ drivers/nvk80/tools/nvperf.c drivers/nvk80/nv_pstate.c $(NVK80_INIT_SRC) drivers/nvk80/nv_rom.c
+nvk80-nvperf: build/nvk80/nvperf
 
 
 # Byte-compare with nouveau's generated arrays (their first line is an SPDX tag). Then flip one

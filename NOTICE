@@ -18,6 +18,13 @@ subdev/bios/{image,pcir,npde,shadowrom}.c, engine/device/base.c and subdev/devin
 the MIT licence; the full text is in drivers/nvk80/nv_clk.c.
 drivers/nvk80/nv_falcon.c follows engine/gr/gf100.c (gf100_gr_init_ctxctl_int, gf100_gr_init_fw) for the
 falcon upload and start sequence.
+drivers/nvk80/nv_clk.c also ports gk104_clk_calc/_prog (setting the clocks); nv_pstate.c ports
+subdev/bios/{perf,cstep,boost,volt,vmap,gpio,pll}.c, volt/base.c, clk/base.c (P-state and cstate building)
+and clk/pllgt215.c; nv_reclock.c follows clk/base.c nvkm_cstate_prog, volt/gpio.c, gpio/gf119.c, volt/gk104.c
+(speedo) and fuse/gf100.c; nv_ramcfg.c ports subdev/bios/{rammap,timing,M0205,M0209}.c; nv_ram.c and
+nv_ram_gddr5.c port subdev/fb/ramgk104.c, ramfuc.h and gddr5.c, with pmu/fuc/memx.fuc's script ops run
+from the host. Each file carries the MIT notice. tools/nvk80/ram_oracle.sh fetches nouveau's own sources
+into build/ to compare with (never into the repo).
 drivers/nvk80/nv_init.c is a port of subdev/bios/init.c (the init-script interpreter) and nv_vbios.c of
 subdev/bios/{base,bit,init,ramcfg,M0203}.c; nv_pgob.c ports subdev/pmu/gk110.c (gk110_pmu_pgob);
 nv_grctx.c holds the gk110 context register lists of engine/gr/ctxgk110.c and ctxgk110b.c (with those

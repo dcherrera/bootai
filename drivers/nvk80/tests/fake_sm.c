@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-fake_sm_hooks fake_sm_hook = { -1, 0, 0 };
+fake_sm_hooks fake_sm_hook = { -1, 0, 0, 0, 0 };
 
 #define MAX_WARP_INSNS 50000000ull
 #define CODE_CACHE     8192
@@ -200,6 +200,11 @@ static int sreg(const warp *wp, int lane, int s, uint32_t *v) {
     case 0x00: *v = (uint32_t)lane; return 0;
     case 0x21: case 0x22: case 0x23: *v = wp->tid[lane][s - 0x21]; return 0;
     case 0x25: case 0x26: case 0x27: *v = g_cta[s - 0x25]; return 0;
+    case 0x50: case 0x52:       /* clocklo, globaltimerlo (fake_sm_hook.sm_khz) */
+        if (!fake_sm_hook.sm_khz) return -1;
+        *v = (uint32_t)(s == 0x50 ? fake_sm_hook.cycles
+                                  : fake_sm_hook.cycles * 1000000u / fake_sm_hook.sm_khz);
+        return 0;
     /* ntid 0x29-0x2b and nctaid 0x2d-0x2f are not modeled: on the die $nctaidx did not read the grid's
      * width (attn.kas's heads past the third were wrong with it, right with a parameter), and Mesa
      * reads neither register on Kepler compute (it loads them from a driver constant buffer) */
@@ -450,6 +455,7 @@ static int run_warp(warp *wp) {
     while (!wp->done && !wp->waiting) {
         u64 w, pc = wp->pc;
         if (++g_insns > MAX_WARP_INSNS) return fail(FSM_RUNAWAY, pc, 0);
+        fake_sm_hook.cycles++;
         if (fetch(pc, &w)) return fail(FSM_FETCH, pc, 0);
         if (pc % 64u == 0) {   /* a sched word must start every group */
             if ((w & 0xfc00000000000003ull) != 0x0800000000000000ull) return fail(FSM_ILLEGAL, pc, w);

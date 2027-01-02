@@ -20,6 +20,7 @@
 #include "nvk80.h"
 #include "nvk80_platform.h"
 #include "nvkb.h"
+#include "nv_pstate.h"
 
 /* Everything below is internal: hidden visibility makes a position-independent
  * build reach g_nv RIP-relative, not through a GOT slot. A host that loads the
@@ -146,6 +147,16 @@ typedef struct {
 } nv_clocks;
 
 void nv_clk_read(const nv_gpu *g, uint32_t crystal_khz, nv_clocks *c);
+
+/* Setting them (nouveau gk104_clk_calc/_prog): engine idx 0 gpc, 1 rop, 2 hubk07, 7 hubk06, 8 hubk01,
+ * 0xc pmu, 0xe vdec. nv_clk_calc plans the VBIOS domains khz[NV_DOMS] (nv_pstate.h; 0 = leave it),
+ * through dividers or the engine's PLL (limits from the VBIOS); -1 = a domain no path reaches.
+ * nv_clk_prog writes the plan: 0, or -(1 + stage) with *bad the engine that failed. */
+typedef struct { uint32_t freq, ssel, mdiv, dsrc, ddiv, coef; } nv_clk_eng;
+typedef struct { nv_clk_eng eng[16]; } nv_clk_plan;
+int nv_clk_calc(const nv_gpu *g, uint32_t crystal_khz, const nv_vbios *vb, const uint32_t *khz, nv_clk_plan *p);
+int nv_clk_prog(const nv_gpu *g, const nv_clk_plan *p, int *bad);
+int nv_clk_dom_of(int idx);   /* the VBIOS domain of engine idx, -1 = none */
 
 /* ---- ROM (nv_rom.c) ---- */
 
@@ -548,6 +559,24 @@ int         nv_gr_kernel(const nv_gpu *g, nv_grctx *r, nv_kernel *k);
 int         nv_gr_kernel_n(const nv_gpu *g, nv_grctx *r, nv_kernel *k, uint32_t launches, int one_word, nv_klaunch *l);
 void        nv_put_launch_times(const nv_klaunch *l);
 void        nv_cmd_kernel(int die, uint32_t launches, int one_word);
+/* nv_reclock.c: the clocks (K80 Phase 7) */
+int  nv_clk_measure(int die, uint32_t *khz, uint32_t *cycles, uint32_t *ns);   /* the SM clock, kernel-timed */
+int  nv_reclock_reg(uint32_t off);                        /* nv_wr_allowed */
+int  nv_ram_reg(uint32_t off);                            /* nv_wr_allowed (nv_ram.c) */
+int  nv_reclock_core(int die, uint8_t pstate, int cstate); /* 0 = set and verified; else on boot clocks */
+int  nv_reclock_boot(int die);
+int  nv_reclock_best(int die, uint8_t pstate);            /* the highest clock step under the cap, -1 */
+int  nv_reclock_tables(int die, const nv_vbios **vb, uint32_t *crystal, int *temp);
+void nv_reclock_forget(int die);                        /* as after a reload of the image */
+void nv_ram_forget(int die);                             /* its memory half (nv_ram_cmd.c) */
+void nv_cmd_ram(int die, const char *verb, uint32_t khz);   /* nv_ram_cmd.c */
+void nv_cmd_reclock(int die, int boot);                  /* the fastest P-state, or boot (nv_ram_cmd.c) */
+extern int nv_ram_stop_at;                               /* nv_ram.c: bring-up bisect (gpu ram N set KHZ stop K) */
+#define NV_MX_MAX_OPS 1024
+void nv_cmd_clk_measure(int die);
+void nv_cmd_pstate(int die);
+void nv_cmd_clk_set(int die, int boot, uint32_t pstate, int cstate);   /* cstate -1 = the best */
+int  nv_vbios_load(const nv_gpu *g, uint8_t **buf, nv_rom *rom, nv_vbios *vb);   /* nv_devinit.c */
 void        nv_mv_patch(int die, uint32_t k, uint32_t lo, uint32_t hi);
 const nv_kbin *nv_shim_kbin(int die, int kernel);        /* a loaded built-in kernel; 0 = none */
 void     nv_cmd_fifo(int die, const char *op);

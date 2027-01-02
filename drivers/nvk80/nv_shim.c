@@ -29,6 +29,7 @@
 #include "rope.h"
 #include "attn.h"
 #include "silu_mul.h"
+#include "clock.h"
 
 #define SUBC_CP                1
 #define CP_SERIALIZE           0x0110
@@ -40,7 +41,7 @@
 
 /* the built-in kernels by index (if-chains, no table of pointers: the driver's objects carry no
  * absolute relocations, check-nvk80-got) */
-#define NIMAGES 9
+#define NIMAGES 10
 static int image(int i, const char **name, const uint8_t **img, uint32_t *n) {
 #define IMG(k, s, a) if (i == k) { *name = s; *img = a; *n = sizeof a; return 0; }
     IMG(0, "fmath", nvkb_fmath)
@@ -52,6 +53,7 @@ static int image(int i, const char **name, const uint8_t **img, uint32_t *n) {
     IMG(6, "rope", nvkb_rope)
     IMG(7, "attn", nvkb_attn)
     IMG(8, "silu_mul", nvkb_silu_mul)
+    IMG(9, "clock", nvkb_clock)
 #undef IMG
     return -1;
 }

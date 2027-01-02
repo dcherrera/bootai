@@ -1,9 +1,10 @@
 /*
- * nv_clk.c — read the clocks a Kepler (GK104/GK110/GK210) GPU is running at
+ * nv_clk.c — the clocks a Kepler (GK104/GK110/GK210) GPU is running at, and setting them
  *
- * Read-only: the PLL and divider registers, decoded the way nouveau's
+ * The PLL and divider registers, decoded the way nouveau's
  * drivers/gpu/drm/nouveau/nvkm/subdev/clk/gk104.c does (read_vco, read_pll,
- * read_div, read_mem, read_clk), ported to BootAI. That file's notice:
+ * read_div, read_mem, read_clk), ported to BootAI; and the way it sets them (calc_div, calc_src,
+ * calc_pll, calc_clk, gk104_clk_prog and its stages): nv_clk_calc and nv_clk_prog. That file's notice:
  *
  * Copyright 2013 Red Hat Inc.
  *
@@ -29,6 +30,7 @@
  */
 
 #include "nv_internal.h"
+#include "nv_pstate.h"
 
 typedef struct {
     const nv_gpu *g;
@@ -177,4 +179,168 @@ void nv_clk_read(const nv_gpu *g, uint32_t crystal_khz, nv_clocks *o) {
     o->hubk01 = read_clk(&c, 0x08);
     o->pmu    = read_clk(&c, 0x0c);
     o->vdec   = read_clk(&c, 0x0e);
+}
+
+/* ---- setting them (gk104_clk_calc / gk104_clk_prog) ---- */
+
+static uint32_t calc_div(uint32_t ref, uint32_t freq, uint32_t *ddiv) {
+    uint32_t div = (ref * 2) / freq;
+    if (div > 65) div = 65;
+    if (div < 2) div = 2;
+    *ddiv = div - 2;
+    return (ref * 2) / div;
+}
+
+static uint32_t calc_src(clk_ctx *c, int idx, uint32_t freq, uint32_t *dsrc, uint32_t *ddiv) {
+    *ddiv = 0;
+    switch (freq) {   /* one of the fixed frequencies */
+    case 27000:
+    case 108000:
+        *dsrc = freq == 108000 ? 0x00030000u : 0;
+        return freq;
+    case 100000:
+        *dsrc = 0x00000002;
+        return freq;
+    default:
+        *dsrc = 0x00000003;
+        break;
+    }
+    uint32_t sclk = read_vco(c, 0x137160 + (uint32_t)(idx * 4));   /* the closest divider */
+    if (idx < 7) sclk = calc_div(sclk, freq, ddiv);
+    return sclk;
+}
+
+static uint32_t calc_pll(clk_ctx *c, const nv_vbios *vb, int idx, uint32_t freq, uint32_t *coef) {
+    nv_pll_limits l;
+    if (nv_pll_limits_read(vb, 0x137000u + (uint32_t)(idx * 0x20), &l) != 0) return 0;
+    uint32_t refclk = read_div(c, idx, 0x137120, 0x137140);
+    int N = 0, M = 0, P = 0;
+    uint32_t f = nv_pll_calc(&l, refclk, freq, &N, &M, &P);
+    if (!f) return 0;
+    *coef = ((uint32_t)P << 16) | ((uint32_t)N << 8) | (uint32_t)M;
+    return f;
+}
+
+static uint32_t udiff(uint32_t a, uint32_t b) { return a > b ? a - b : b - a; }
+
+static void calc_clk(clk_ctx *c, const nv_vbios *vb, nv_clk_plan *p, int idx, uint32_t freq, uint32_t hubk06) {
+    nv_clk_eng *e = &p->eng[idx];
+    if (!freq) return;
+    uint32_t src0, div0, div1D, div1P = 0, clk1 = 0;
+    uint32_t clk0 = calc_src(c, idx, freq, &src0, &div0);   /* dividers only */
+    clk0 = calc_div(clk0, freq, &div1D);
+    if (clk0 != freq && (0x0000ff87u & (1u << idx))) {      /* closer through a PLL? */
+        if (idx <= 7) clk1 = calc_pll(c, vb, idx, freq, &e->coef);
+        else clk1 = hubk06;
+        clk1 = clk1 ? calc_div(clk1, freq, &div1P) : 0;
+    }
+    if (udiff(freq, clk0) <= udiff(freq, clk1)) {
+        e->dsrc = src0;
+        if (div0) e->ddiv |= 0x80000000u | div0;
+        if (div1D) e->mdiv |= 0x80000000u | div1D;
+        e->ssel = 0;
+        e->freq = clk0;
+        e->coef = 0;
+    } else {
+        if (div1P) e->mdiv |= 0x80000000u | (div1P << 8);
+        e->ssel = 1u << idx;
+        e->dsrc = 0x40000100u;
+        e->freq = clk1;
+    }
+}
+
+int nv_clk_calc(const nv_gpu *g, uint32_t crystal_khz, const nv_vbios *vb, const uint32_t *khz,
+                nv_clk_plan *p) {
+    clk_ctx c = { g, crystal_khz, 0 };
+    uint8_t *z = (uint8_t *)p;
+    for (uint32_t i = 0; i < sizeof *p; i++) z[i] = 0;
+    calc_clk(&c, vb, p, 0x00, khz[NV_DOM_GPC], 0);
+    calc_clk(&c, vb, p, 0x01, khz[NV_DOM_ROP], 0);
+    calc_clk(&c, vb, p, 0x02, khz[NV_DOM_HUBK07], 0);
+    calc_clk(&c, vb, p, 0x07, khz[NV_DOM_HUBK06], 0);
+    calc_clk(&c, vb, p, 0x08, khz[NV_DOM_HUBK01], khz[NV_DOM_HUBK06]);
+    calc_clk(&c, vb, p, 0x0c, khz[NV_DOM_PMU], khz[NV_DOM_HUBK06]);
+    calc_clk(&c, vb, p, 0x0e, khz[NV_DOM_VDEC], khz[NV_DOM_HUBK06]);
+    for (int i = 0; i < 16; i++) {
+        int d = nv_clk_dom_of(i);
+        if (d >= 0 && khz[d] && !p->eng[i].freq) return -1;   /* asked for, and no path reaches it */
+    }
+    return 0;
+}
+
+int nv_clk_dom_of(int idx) {
+    switch (idx) {
+    case 0x00: return NV_DOM_GPC;
+    case 0x01: return NV_DOM_ROP;
+    case 0x02: return NV_DOM_HUBK07;
+    case 0x07: return NV_DOM_HUBK06;
+    case 0x08: return NV_DOM_HUBK01;
+    case 0x0c: return NV_DOM_PMU;
+    case 0x0e: return NV_DOM_VDEC;
+    default: return -1;
+    }
+}
+
+/* poll BAR0 off until (v & mask) == want, 2 s at most (nouveau's nvkm_msec(2000)); 0 = met */
+static int wait_reg(const nv_gpu *g, uint32_t off, uint32_t mask, uint32_t want) {
+    for (int i = 0; i < 2000; i++) {
+        if ((nv_rd32(g, off) & mask) == want) return 0;
+        nv_stall_us(1000);
+    }
+    return -1;
+}
+
+static int mask_reg(const nv_gpu *g, uint32_t off, uint32_t mask, uint32_t v) {
+    return nv_wr32(g, off, (nv_rd32(g, off) & ~mask) | v);
+}
+
+/* gk104_clk_prog: its seven stages over the engines, each engine with a frequency. 0 = done; else
+ * -(1 + the stage) whose write was refused or whose wait timed out (the engine: *bad) */
+int nv_clk_prog(const nv_gpu *g, const nv_clk_plan *p, int *bad) {
+    static const uint16_t stage_mask[7] = { 0x007f, 0x007f, 0xff80, 0x00ff, 0xff80, 0x007f, 0xff80 };
+    for (int s = 0; s < 7; s++) {
+        for (int j = 0; j < 16; j++) {
+            const nv_clk_eng *e = &p->eng[j];
+            if (!(stage_mask[s] & (1u << j)) || !e->freq) continue;
+            uint32_t o4 = (uint32_t)(j * 4), pll = 0x137000u + (uint32_t)(j * 0x20);
+            int rc = 0;
+            switch (s) {
+            case 0:   /* divider programming */
+                if (!e->ssel)
+                    rc = mask_reg(g, 0x1371d0 + o4, 0x8000003f, e->ddiv) || nv_wr32(g, 0x137160 + o4, e->dsrc);
+                break;
+            case 1:   /* select divider mode */
+                rc = mask_reg(g, 0x137100, 1u << j, 0) || wait_reg(g, 0x137100, 1u << j, 0);
+                break;
+            case 2:
+                rc = mask_reg(g, 0x137160 + o4, 0x00000100, 0);
+                break;
+            case 3:   /* (maybe) program the PLL */
+                rc = mask_reg(g, pll, 0x00000004, 0) || mask_reg(g, pll, 0x00000001, 0);
+                if (!rc && e->coef) {
+                    rc = nv_wr32(g, pll + 0x04, e->coef) || mask_reg(g, pll, 0x00000001, 0x00000001) ||
+                         mask_reg(g, pll, 0x00000010, 0) || wait_reg(g, pll, 0x00020000, 0x00020000) ||
+                         mask_reg(g, pll, 0x00000010, 0x00000010) || mask_reg(g, pll, 0x00000004, 0x00000004);
+                }
+                break;
+            case 4:   /* final divider */
+                rc = mask_reg(g, 0x137250 + o4, e->ssel ? 0x00003f00u : 0x0000003fu, e->mdiv);
+                break;
+            case 5:   /* (maybe) select PLL mode */
+                if (e->ssel)
+                    rc = mask_reg(g, 0x137100, 1u << j, e->ssel) || wait_reg(g, 0x137100, 1u << j, e->ssel);
+                break;
+            default:
+                if (e->ssel)
+                    rc = mask_reg(g, 0x137160 + o4, 0x40000000, 0x40000000) ||
+                         mask_reg(g, 0x137160 + o4, 0x00000100, 0x00000100);
+                break;
+            }
+            if (rc) {
+                if (bad) *bad = j;
+                return -(1 + s);
+            }
+        }
+    }
+    return 0;
 }

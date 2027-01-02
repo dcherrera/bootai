@@ -16,6 +16,11 @@
  *   gpu decode N on          turn on memory decode on die N (only when the firmware left it off)
  *   gpu devinit N [parse|run [trace]]   the VBIOS init scripts (nv_devinit.c)
  *   gpu vram N [test [MB]]   VRAM size; PRAMIN pattern test (nv_vram.c)
+ *   gpu pstate N             the VBIOS's P-states and clock steps, speedo, temperature, VID (nv_reclock.c)
+ *   gpu clk N measure|boot   the SM clock timed by a kernel; back to the boot clocks
+ *   gpu clk N set PSTATE [STEP]   a P-state's clock step (no STEP: the highest under the voltage cap)
+ *   gpu ram N [pause|init|plan KHZ|set KHZ]   the GDDR5 memory clock (nv_ram_cmd.c)
+ *   gpu reclock N [boot]     the fastest P-state (memory, then core), or back to boot
  */
 
 #include "nv_internal.h"
@@ -712,6 +717,55 @@ int nv_cmd(const char *s) {
         cmd_clocks(die);
         return 0;
     }
+    if (is(&a, 0, "clk") && die >= 0 && a.n == 3 && is(&a, 2, "measure")) {
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_clk_measure(die);
+        return 0;
+    }
+    if (is(&a, 0, "clk") && die >= 0 && a.n == 3 && is(&a, 2, "boot")) {
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_clk_set(die, 1, 0, 0);
+        return 0;
+    }
+    if (is(&a, 0, "clk") && die >= 0 && (a.n == 4 || a.n == 5) && is(&a, 2, "set")) {
+        uint64_t ps, cs = 0;
+        if (num(&a, 3, &ps) != 0 || ps > 0xff || (a.n == 5 && (num(&a, 4, &cs) != 0 || cs > 63))) {
+            nv_puts("  gpu: clk N set PSTATE [STEP]   (gpu pstate N lists them; no STEP = the highest under the cap)\r\n");
+            return 0;
+        }
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_clk_set(die, 0, (uint32_t)ps, a.n == 5 ? (int)cs : -1);
+        return 0;
+    }
+    if (is(&a, 0, "ram") && die >= 0 && (a.n == 2 || (a.n == 3 && (is(&a, 2, "pause") || is(&a, 2, "init"))) ||
+                                          (a.n == 4 && (is(&a, 2, "plan") || is(&a, 2, "set"))) ||
+                                          (a.n == 6 && is(&a, 2, "set") && is(&a, 4, "stop")))) {
+        uint64_t khz = 0, stop = 0;
+        if (a.n == 6 && (num(&a, 5, &stop) != 0 || stop == 0 || stop > NV_MX_MAX_OPS)) {
+            nv_puts("  gpu: ram N set KHZ stop K   (bring-up: the first K ops, then the leave)\r\n");
+            return 0;
+        }
+        nv_ram_stop_at = (int)stop;
+        if (a.n >= 4 && (num(&a, 3, &khz) != 0 || khz < 100000 || khz > 4000000)) {
+            nv_ram_stop_at = 0;
+            nv_puts("  gpu: ram N plan|set KHZ   (100000..4000000, e.g. 2505000)\r\n");
+            return 0;
+        }
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_ram(die, a.n == 2 ? "" : is(&a, 2, "pause") ? "pause" : is(&a, 2, "init") ? "init" : is(&a, 2, "plan") ? "plan" : "set",
+                   (uint32_t)khz);
+        return 0;
+    }
+    if (is(&a, 0, "reclock") && die >= 0 && (a.n == 2 || (a.n == 3 && is(&a, 2, "boot")))) {
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_reclock(die, a.n == 3);
+        return 0;
+    }
+    if (is(&a, 0, "pstate") && die >= 0 && a.n == 2) {
+        put_gpu_head(die, &g_nv.gpu[die]);
+        nv_cmd_pstate(die);
+        return 0;
+    }
     if (is(&a, 0, "vbios")) {
         if (die < 0) die = 0;
         if (die >= g_nv.ngpu) {
@@ -845,6 +899,8 @@ int nv_cmd(const char *s) {
             "         gpu wr N OFF VAL | gpu gr N [on|off|reset|pgob] | gpu ring N [start] | gpu falcon N [probe|ctxctl]\r\n"
             "         gpu falcon N dump fecs|gpcI imem|dmem OFF COUNT\r\n"
             "         gpu devinit N [parse|run [trace]] | gpu vram N [test [MB]]\r\n"
+            "         gpu pstate N | gpu clk N measure|boot | gpu clk N set PSTATE [STEP]\r\n"
+            "         gpu ram N [pause|init] | gpu ram N plan|set KHZ | gpu reclock N [boot]\r\n"
             "         gpu mmu N | gpu fifo N [init|test] | gpu ce N test|vram [MB] | gpu gr N ctx|compute|kernel [LAUNCHES [oneword]]\r\n");
     return -1;
 }
